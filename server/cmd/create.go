@@ -9,7 +9,6 @@ import (
 func createCommand() *cobra.Command {
 	var private bool
 	var description string
-	var mirror string
 	var projectName string
 
 	cmd := &cobra.Command{
@@ -22,7 +21,6 @@ func createCommand() *cobra.Command {
 			name := args[0]
 			if _, err := cfg.Backend.CreateRepository(name, backend.RepositoryOptions{
 				Private:     private,
-				Mirror:      mirror,
 				Description: description,
 				ProjectName: projectName,
 			}); err != nil {
@@ -34,7 +32,6 @@ func createCommand() *cobra.Command {
 
 	cmd.Flags().BoolVarP(&private, "private", "p", false, "make the repository private")
 	cmd.Flags().StringVarP(&description, "description", "d", "", "set the repository description")
-	cmd.Flags().StringVarP(&mirror, "mirror", "m", "", "set the mirror repository")
 	cmd.Flags().StringVarP(&projectName, "name", "n", "", "set the project name")
 
 	return cmd
