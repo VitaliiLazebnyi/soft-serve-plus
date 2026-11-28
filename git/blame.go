@@ -2,6 +2,7 @@ package git
 
 import (
 	"bytes"
+	"strings"
 )
 
 // Blame is the blame of a file: the commit that last changed each line.
@@ -25,8 +26,27 @@ func (b *Blame) Line(i int) *Commit {
 // every blamed line without a context. Here a cancelled context also stops
 // the per-commit reads, so a client that disconnects while a large file is
 // being blamed does not leave them running.
+//
+// Each line is read as a full commit ID, so what changes the start of a
+// line is set off whatever the user or system configuration says:
+// blame.blankBoundary blanks the ID of a boundary commit, blame.coloring puts
+// color codes before it, and blame.markIgnoredLines and
+// blame.markUnblamableLines put a mark before it.
+//
+// A revision that starts with "-" is not one. git blame cannot be told to end
+// its options before the revision and still take the file after "--"
+// (--end-of-options rev -- file is read as the revision "file"), so such a
+// revision is refused here instead of being read as an option.
 func (r *Repository) BlameFile(rev, file string) (*Blame, error) {
-	stdout, err := NewCommand(r.ctx, "blame", "-l", "-s", rev, "--", file).RunInDir(r.Path)
+	if strings.HasPrefix(rev, "-") {
+		return nil, ErrRevisionNotExist
+	}
+	stdout, err := NewCommand(r.ctx,
+		"-c", "blame.blankBoundary=false",
+		"-c", "blame.coloring=none",
+		"-c", "blame.markIgnoredLines=false",
+		"-c", "blame.markUnblamableLines=false",
+		"blame", "-l", "-s", rev, "--", file).RunInDir(r.Path)
 	if err != nil {
 		return nil, err
 	}
