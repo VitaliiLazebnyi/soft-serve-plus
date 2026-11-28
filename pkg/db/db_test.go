@@ -469,6 +469,136 @@ func TestSqliteWritersTakeTurns(t *testing.T) {
 	}
 }
 
+// TestSqliteAutocommitWritersTakeTurns is TestSqliteWritersTakeTurns with
+// statements that write outside a transaction in the burst: they queue with
+// the write transactions instead of waiting on SQLite's busy handler, which
+// the transactions between them outlast.
+func TestSqliteAutocommitWritersTakeTurns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := filepath.Join(t.TempDir(), "test.db") + "?_pragma=busy_timeout(50)"
+	d, err := Open(ctx, "sqlite", dsn, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close() //nolint:errcheck
+	if _, err := d.ExecContext(ctx, "CREATE TABLE t (n INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+
+	const each = 12
+	start := make(chan struct{})
+	errs := make(chan error, 3*each)
+	var wg sync.WaitGroup
+	for i := range each {
+		wg.Go(func() {
+			<-start
+			errs <- d.TransactionContext(ctx, func(tx *Tx) error {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO t (n) VALUES (?)", i); err != nil {
+					return err
+				}
+				// Hold the write lock as a slow commit would; all the
+				// writers together hold it for several busy_timeouts.
+				time.Sleep(20 * time.Millisecond)
+				return nil
+			})
+		})
+		wg.Go(func() {
+			<-start
+			_, err := d.ExecContext(ctx, "INSERT INTO t (n) VALUES (?)", each+i)
+			errs <- err
+		})
+		wg.Go(func() {
+			<-start
+			var n int
+			errs <- d.GetContext(ctx, &n, "INSERT INTO t (n) VALUES (?) RETURNING n", 2*each+i)
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("writer: %v", err)
+		}
+	}
+
+	var n int
+	if err := d.GetContext(ctx, &n, "SELECT COUNT(*) FROM t"); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3*each {
+		t.Errorf("rows = %d, want %d", n, 3*each)
+	}
+}
+
+// TestSqlitePoolWriteWaitEndsWithContext checks that a statement that writes
+// outside a transaction gives up waiting for the turn when its context ends,
+// and that a read on the pool does not wait for the turn.
+func TestSqlitePoolWriteWaitEndsWithContext(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, err := Open(ctx, "sqlite", filepath.Join(t.TempDir(), "test.db"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close() //nolint:errcheck
+	if _, err := d.ExecContext(ctx, "CREATE TABLE t (n INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+
+	held := make(chan struct{})
+	release := make(chan struct{})
+	writerErr := make(chan error, 1)
+	go func() {
+		writerErr <- d.TransactionContext(ctx, func(*Tx) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+
+	// Reads do not wait for the turn, so they are not stopped by the
+	// deadline below, whichever order the statements run in.
+	var n int
+	if err := d.GetContext(ctx, &n, "SELECT COUNT(*) FROM t"); err != nil {
+		t.Errorf("read on the pool: %v", err)
+	}
+
+	for name, write := range map[string]func(context.Context) error{
+		"exec": func(c context.Context) error {
+			_, err := d.ExecContext(c, "INSERT INTO t (n) VALUES (1)")
+			return err
+		},
+		"get": func(c context.Context) error {
+			return d.GetContext(c, &n, "INSERT INTO t (n) VALUES (1) RETURNING n")
+		},
+		"select": func(c context.Context) error {
+			var ns []int
+			return d.SelectContext(c, &ns, "UPDATE t SET n = 2 RETURNING n")
+		},
+	} {
+		wctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond) // meant to run out while the transaction holds its turn
+		if err := write(wctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: waiting write = %v, want context.DeadlineExceeded", name, err)
+		}
+		cancel()
+	}
+
+	close(release)
+	if err := <-writerErr; err != nil {
+		t.Fatal(err)
+	}
+	// With the turn free, the same write goes through.
+	if _, err := d.ExecContext(ctx, "INSERT INTO t (n) VALUES (1)"); err != nil {
+		t.Errorf("write after the turn is free: %v", err)
+	}
+	if err := d.GetContext(ctx, &n, "SELECT COUNT(*) FROM t"); err != nil || n != 1 {
+		t.Errorf("rows = %d, %v; want 1 (the cancelled writes left nothing)", n, err)
+	}
+}
+
 // TestSqliteWriterWaitEndsWithContext checks that a write transaction
 // waiting for its turn gives up when its context ends, and that reads do
 // not wait for the turn at all.

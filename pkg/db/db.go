@@ -25,12 +25,22 @@ import (
 // DB is a Soft Serve database connection pool. It wraps the sqlx handle
 // rather than embedding it, so every query goes through the methods of DB,
 // which trace it and map its error.
+//
+// On SQLite a handle runs one write at a time, in the order they arrive (see
+// transaction): a write transaction, and also a statement that writes
+// outside one, which ExecContext takes to be any statement, and
+// GetContext and SelectContext take to be one that starts with INSERT,
+// UPDATE, DELETE or REPLACE or has a RETURNING clause. Reads take no turn.
+// So code that runs inside a write transaction must use the Tx, never the
+// pool: a write on the pool would wait for the turn its own transaction
+// holds, until its context ends. On Postgres there is no queue.
 type DB struct {
 	x      *sqlx.DB
 	logger *log.Logger // query trace, set only with Options.Trace
 	errLog *log.Logger // constraint violation detail, see mapError
-	// writeSlot, on SQLite, is held by the one write transaction of this
-	// handle that may be open at a time. See transaction.
+	// writeSlot, on SQLite, is held by the one write of this handle that
+	// may be in progress at a time: a write transaction, or a statement
+	// that writes outside one. See transaction and takeWriteTurn.
 	writeSlot chan struct{}
 }
 
@@ -511,6 +521,21 @@ func (d *DB) ReadTransactionContext(ctx context.Context, fn func(tx *Tx) error) 
 	return d.transaction(ctx, &sql.TxOptions{ReadOnly: true}, fn)
 }
 
+// takeWriteTurn waits, on SQLite, until no other write of this handle is in
+// progress, or until ctx ends, and returns the function that gives the turn
+// up. On Postgres it returns at once.
+func (d *DB) takeWriteTurn(ctx context.Context) (release func(), err error) {
+	if d.writeSlot == nil {
+		return func() {}, nil
+	}
+	select {
+	case d.writeSlot <- struct{}{}:
+		return func() { <-d.writeSlot }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func (d *DB) transaction(ctx context.Context, opts *sql.TxOptions, fn func(tx *Tx) error) error {
 	// SQLite lets one transaction write at a time, and write transactions
 	// begin IMMEDIATE (see sqliteDSN), so each one waits at BEGIN
@@ -525,15 +550,15 @@ func (d *DB) transaction(ctx context.Context, opts *sql.TxOptions, fn func(tx *T
 	// the order they arrive and for as long as ctx allows, so BEGIN waits
 	// only for other processes, such as git hooks, for which busy_timeout
 	// still applies. Read-only transactions begin deferred and do not
-	// take a turn. A write transaction must not start another one from fn:
-	// it would wait for its own turn until ctx ends.
-	if d.writeSlot != nil && (opts == nil || !opts.ReadOnly) {
-		select {
-		case d.writeSlot <- struct{}{}:
-		case <-ctx.Done():
-			return fmt.Errorf("begin transaction: %w", ctx.Err())
+	// take a turn. A write transaction must not start another one from fn,
+	// nor run a write on the pool (see DB): it would wait for its own turn
+	// until ctx ends.
+	if opts == nil || !opts.ReadOnly {
+		release, err := d.takeWriteTurn(ctx)
+		if err != nil {
+			return fmt.Errorf("begin transaction: %w", err)
 		}
-		defer func() { <-d.writeSlot }()
+		defer release()
 	}
 
 	// On Postgres every transaction runs in READ COMMITTED, whatever the
