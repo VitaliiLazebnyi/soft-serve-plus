@@ -69,6 +69,11 @@ type Stash struct {
 	// StashPatchMsg of an earlier count is dropped. Stopping a load cannot
 	// stop a message already sent.
 	patch int
+	// loaded reports whether the stashes of repo were requested, and
+	// pending whether a load is in flight. The stashes are the
+	// repository's, not the ref's, so a new ref lists them again only when
+	// a load in flight is dropped by the new generation.
+	loaded, pending bool
 }
 
 // NewStash creates a new stash model.
@@ -169,6 +174,7 @@ func (s *Stash) Init() tea.Cmd {
 	s.clearPatch()
 	s.patchLoad.Stop()
 	s.patch++
+	s.loaded, s.pending = true, true
 	return s.fetchStashCmd()
 }
 
@@ -178,12 +184,18 @@ func (s *Stash) Update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case OpenedMsg:
 		s.repo = msg
+		s.loaded = false
 		s.clearPatch()
 	case RefMsg:
 		s.ref = msg.Ref
 		s.gen = msg.gen
-		s.list.Select(0)
-		cmds = append(cmds, s.Init())
+		// A load still running carries the previous generation, so the
+		// repository page drops its result: start it again for this one.
+		// Otherwise the list, the cursor and an open patch stay.
+		if !s.loaded || s.pending {
+			s.list.Select(0)
+			cmds = append(cmds, s.Init())
+		}
 	case tea.WindowSizeMsg:
 		// The patch is wrapped to the width, so only a width change needs
 		// it rendered again.
@@ -215,14 +227,17 @@ func (s *Stash) Update(msg tea.Msg) tea.Cmd {
 	case errorMsg:
 		// The list or a patch failed to load: leave the loading view. A
 		// list that failed leaves the previous ref's stashes behind:
-		// clear them.
+		// clear them, and list again with the next ref.
+		s.pending = false
 		if s.state == stashStateLoading && s.currentPatch.Diff == nil {
+			s.loaded = false
 			cmds = append(cmds, s.list.SetItems(nil))
 		}
 		if s.state == stashStateLoading {
 			s.state = stashStateList
 		}
 	case StashListMsg:
+		s.pending = false
 		s.state = stashStateList
 		items := make([]selector.IdentifiableItem, len(msg.stashes))
 		for i, stash := range msg.stashes {
@@ -234,6 +249,7 @@ func (s *Stash) Update(msg tea.Msg) tea.Cmd {
 			// The patch was left, or another one asked for, since.
 			break
 		}
+		s.pending = false
 		s.currentPatch = msg
 		if msg.Diff == nil {
 			s.vp.SetContent("")
@@ -361,6 +377,7 @@ func (s *Stash) fetchStashCmd() tea.Cmd {
 // stash.
 func (s *Stash) fetchStashPatchCmd() tea.Cmd {
 	s.patch++
+	s.pending = true
 	repo, index, patch, gen := s.repo, s.list.Index(), s.patch, s.gen
 	ctx := s.patchLoad.Start(s.common.Context())
 	return func() tea.Msg {
