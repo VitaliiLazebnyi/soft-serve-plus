@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -102,6 +102,21 @@ func lfsBodyTooLarge(w http.ResponseWriter, r *http.Request, logger *log.Logger,
 	return true
 }
 
+// refuseLFSMirrorWrite answers 403 with the LFS JSON error, and reports true,
+// when the repository of gr is a mirror: a write to its LFS storage (an
+// upload batch, an upload, a verify, a new lock) is refused as a push to it
+// is. Only a caller allowed to write gets here, so the answer reveals
+// nothing it could not read from the repository. The server's own mirror
+// sync stores objects without this route. Removing a lock stays allowed.
+func refuseLFSMirrorWrite(w http.ResponseWriter, gr *gitRequest) bool {
+	if gr.repo == nil || !gr.repo.IsMirror() {
+		return false
+	}
+	gr.logger.Info("refusing LFS write to a mirror", "repo", gr.name)
+	renderJSON(w, gr.logger, http.StatusForbidden, lfs.ErrorResponse{Message: proto.ErrMirrorReadOnly.Error()})
+	return true
+}
+
 // serviceLfsBatch handles a Git LFS batch request. The request's ref is
 // ignored: objects belong to the repository, not to a ref.
 // https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md
@@ -169,6 +184,9 @@ func (s *server) serviceLfsBatch(w http.ResponseWriter, r *http.Request, gr *git
 		// Check authorization
 		if gr.level < access.ReadWriteAccess {
 			denyLFSWrite(w, r, gr)
+			return
+		}
+		if refuseLFSMirrorWrite(w, gr) {
 			return
 		}
 		objects, err = batch.upload(batchRequest.Objects)
@@ -447,6 +465,9 @@ func (s *server) serviceLfsBasicDownload(w http.ResponseWriter, r *http.Request,
 // serviceLfsBasicUpload receives and stores an object.
 // PUT: /<repo>.git/info/lfs/objects/basic/<oid>
 func (s *server) serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request, gr *gitRequest) {
+	if refuseLFSMirrorWrite(w, gr) {
+		return
+	}
 	if !hasMediaType(r, "application/octet-stream") {
 		renderJSON(w, gr.logger, http.StatusUnsupportedMediaType, lfs.ErrorResponse{
 			Message: "invalid content type",
@@ -468,33 +489,39 @@ func (s *server) serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request, g
 
 	defer r.Body.Close() //nolint: errcheck
 
+	// The declared size is the content length. net/http has already rejected
+	// an invalid Content-Length header; -1 means the length is unknown, as
+	// with a chunked body, and the object cannot be checked against it. It is
+	// refused before anything is read, whether or not the object is stored.
+	size := r.ContentLength
+	if size < 0 {
+		logger.Info("missing content length", "oid", oid)
+		renderJSON(w, gr.logger, http.StatusLengthRequired, lfs.ErrorResponse{
+			Message: "content length required",
+		})
+		return
+	}
+
 	// NOTE: Git LFS client will retry uploading the same object if there was a
-	// partial error, so we need to skip existing objects. The object exists
-	// only if it is recorded and its file is in place: a recorded object
-	// whose file is gone or damaged is stored again, which restores it.
+	// partial error, so a recorded object is not an error. Its body is stored
+	// like any other: StoreObject hashes the incoming body, writes the file
+	// only if the hash is the oid, and counts the existing row as success, so
+	// a stored file that is gone or damaged is restored. The stored file is
+	// never read here.
 	if obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), oid); err == nil {
-		if lfs.HasObject(strg, oid, obj.Size) {
-			// Object exists, skip request
-			io.Copy(io.Discard, r.Body) //nolint: errcheck
-			renderStatus(w, http.StatusOK)
+		// The oid fixes the object's content, so a body of another length
+		// cannot be it. Say so without reading the body.
+		if size != obj.Size {
+			logger.Info("object size mismatch", "oid", oid, "size", size, "stored", obj.Size)
+			renderJSON(w, gr.logger, http.StatusUnprocessableEntity, lfs.ErrorResponse{
+				Message: "object size does not match content length",
+			})
 			return
 		}
 	} else if !errors.Is(err, db.ErrRecordNotFound) {
 		logger.Error("error getting object", "oid", oid, "err", err)
 		renderJSON(w, gr.logger, http.StatusInternalServerError, lfs.ErrorResponse{
 			Message: "internal server error",
-		})
-		return
-	}
-
-	// The declared size is the content length. net/http has already rejected
-	// an invalid Content-Length header; -1 means the length is unknown, as
-	// with a chunked body, and the object cannot be checked against it.
-	size := r.ContentLength
-	if size < 0 {
-		logger.Info("missing content length", "oid", oid)
-		renderJSON(w, gr.logger, http.StatusLengthRequired, lfs.ErrorResponse{
-			Message: "content length required",
 		})
 		return
 	}
@@ -534,6 +561,9 @@ func (s *server) serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request, g
 // serviceLfsBasicVerify checks that an uploaded object is stored.
 // POST: /<repo>.git/info/lfs/objects/basic/verify
 func (s *server) serviceLfsBasicVerify(w http.ResponseWriter, r *http.Request, gr *gitRequest) {
+	if refuseLFSMirrorWrite(w, gr) {
+		return
+	}
 	if !lfsMediaTypes(w, r, gr.logger) {
 		return
 	}
@@ -635,10 +665,29 @@ func renderJSON(w http.ResponseWriter, logger *log.Logger, statusCode int, v int
 	}
 }
 
+// acceptsLFS reports whether the Accept headers of r list the LFS media type
+// itself, with any parameters and a quality other than 0. A wildcard does not
+// count, and a missing header does not either.
+func acceptsLFS(r *http.Request) bool {
+	for _, header := range r.Header.Values("Accept") {
+		for _, value := range strings.Split(header, ",") {
+			mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(value))
+			if err != nil || mediaType != lfs.MediaType {
+				continue
+			}
+			if q, err := strconv.ParseFloat(params["q"], 64); params["q"] != "" && (err != nil || q <= 0) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // lfsAccepts answers 406 unless the client accepts the LFS media type, and
 // reports whether it does. logger is the request's logger.
 func lfsAccepts(w http.ResponseWriter, r *http.Request, logger *log.Logger) bool {
-	if !strings.HasPrefix(r.Header.Get("Accept"), lfs.MediaType) {
+	if !acceptsLFS(r) {
 		renderJSON(w, logger, http.StatusNotAcceptable, lfs.ErrorResponse{
 			Message: "Not Acceptable: the Accept header must be " + lfs.MediaType,
 		})

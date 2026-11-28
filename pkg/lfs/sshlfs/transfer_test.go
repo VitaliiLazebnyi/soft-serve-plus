@@ -1081,8 +1081,14 @@ type untouchedStore struct{ Store }
 // else panics, which is what a refused command must never reach.
 type lfsTestRepo struct{ proto.Repository }
 
-func (lfsTestRepo) ID() int64    { return 1 }
-func (lfsTestRepo) Name() string { return "repo1" }
+func (lfsTestRepo) ID() int64      { return 1 }
+func (lfsTestRepo) Name() string   { return "repo1" }
+func (lfsTestRepo) IsMirror() bool { return false }
+
+// lfsMirrorRepo is lfsTestRepo as a mirror.
+type lfsMirrorRepo struct{ lfsTestRepo }
+
+func (lfsMirrorRepo) IsMirror() bool { return true }
 
 // lfsTestUser is a proto.User that only needs to be non-nil.
 type lfsTestUser struct{ proto.User }
@@ -1148,7 +1154,7 @@ func TestLFSLockBackendDownloadSessionRefusesWrites(t *testing.T) {
 // so a path that got through would panic instead of creating a lock row.
 func TestLFSLockBackendRejectsInvalidPath(t *testing.T) {
 	t.Parallel()
-	l := &lfsLockBackend{lfsTransfer: &lfsTransfer{op: lfs.OperationUpload}, user: lfsTestUser{}}
+	l := &lfsLockBackend{lfsTransfer: &lfsTransfer{op: lfs.OperationUpload, repo: lfsTestRepo{}}, user: lfsTestUser{}}
 	for _, p := range []string{
 		"",
 		"./a.bin",
@@ -1243,5 +1249,63 @@ func TestLFSTransferBareVersion(t *testing.T) {
 	// The log has where it panicked, which the error does not.
 	if !strings.Contains(logs.String(), "processCommands") {
 		t.Errorf("panic logged without its stack:\n%s", logs.String())
+	}
+}
+
+// A mirror holds what its remote holds. Every write command of an upload
+// session (batch for upload, put-object, verify-object, lock) is refused with
+// 403 naming the mirror. The store is untouched by the refused commands, and
+// nothing reaches the object storage.
+func TestLFSTransferMirrorRefusesWrites(t *testing.T) {
+	t.Parallel()
+	data := "hello"
+	oid := oidOf(data)
+
+	var in strings.Builder
+	in.WriteString(pkt("version 1\n") + "0000")
+	in.WriteString(pkt("batch\n") + pkt("transfer=basic\n") + pkt("hash-algo=sha256\n") + "0001")
+	in.WriteString(pkt(oid+" 5\n") + "0000")
+	in.WriteString(pkt("put-object "+oid+"\n") + pkt(fmt.Sprintf("size=%d\n", len(data))) + "0001")
+	in.WriteString(pkt(data) + "0000")
+	in.WriteString(pkt("verify-object "+oid+"\n") + pkt("size=5\n") + "0000")
+	in.WriteString(pkt("lock\n") + pkt("path=foo.png\n") + pkt("refname=refs/heads/main\n") + "0000")
+	in.WriteString(pkt("quit\n") + "0000")
+
+	{
+		const op = lfs.OperationUpload
+		tr, deps := newLFSUploadTransfer(t)
+		cfg := tr.cfg
+		deps.Store = untouchedStore{}
+		deps.Logger = log.New(io.Discard)
+		var out bytes.Buffer
+		if err := Transfer(t.Context(), strings.NewReader(in.String()), &out, deps, lfsMirrorRepo{}, lfsTestUser{}, op); err != nil {
+			t.Fatalf("%s: Transfer: %v", op, err)
+		}
+		var got []string
+		for _, m := range regexp.MustCompile(`status (\d{3})`).FindAllStringSubmatch(out.String(), -1) {
+			got = append(got, m[1])
+		}
+		// version, batch, put-object, verify-object, lock, quit.
+		want := []string{"200", "403", "403", "403", "403", "200"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: statuses = %v, want %v\noutput: %q", op, got, want, out.String())
+		}
+		if !strings.Contains(out.String(), "repository is a mirror") {
+			t.Errorf("%s: the refusal does not say the repository is a mirror: %q", op, out.String())
+		}
+		if _, err := os.Stat(filepath.Join(cfg.DataPath, "lfs", "1", "objects")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: object storage was written on a mirror: %v", op, err)
+		}
+	}
+}
+
+// Creating a lock on a mirror is refused with a 403 that names the mirror.
+// Unlock has no mirror check, so a lock made before the repository became a
+// mirror can still be removed.
+func TestLFSLockBackendMirrorRefusesCreate(t *testing.T) {
+	t.Parallel()
+	l := &lfsLockBackend{lfsTransfer: &lfsTransfer{op: lfs.OperationUpload, repo: lfsMirrorRepo{}}, user: lfsTestUser{}}
+	if _, err := l.Create("a.bin", "refs/heads/main"); !errors.Is(err, proto.ErrMirrorReadOnly) || !errors.Is(err, transfer.ErrForbidden) {
+		t.Errorf("Create: got %v, want ErrForbidden wrapping ErrMirrorReadOnly", err)
 	}
 }
