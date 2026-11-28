@@ -77,6 +77,28 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # The service container starts Postgres with its default of 100
+      # connections, and a service cannot be given server arguments. The
+      # Postgres packages run in parallel, one test process each, and the
+      # tests open many databases, so the server gets the 300 that
+      # `task test:postgres` starts its own with. The setting is written to
+      # postgresql.auto.conf and read on the restart.
+      - name: Raise the Postgres connection limit
+        run: |
+          set -eu
+          id=$(docker ps --quiet --filter publish=5432)
+          [ -n "$id" ] || { echo "no container publishes port 5432" >&2; exit 1; }
+          docker exec "$id" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$id"
+          for _ in $(seq 1 60); do
+            docker exec "$id" pg_isready -U postgres -h 127.0.0.1 && break
+            sleep 1
+          done
+          # Fails the job if the limit did not take, rather than leaving
+          # the tests to run into the default one.
+          got=$(docker exec -e PGPASSWORD=postgres "$id" psql -h 127.0.0.1 -U postgres -Atc "SHOW max_connections")
+          [ "$got" = 300 ] || { echo "max_connections = $got, want 300" >&2; exit 1; }
+
       # Coverage comes from two sources: the unit tests, and the soft binary
       # the end-to-end scripts (./testscript) build with -cover and run.
       #
