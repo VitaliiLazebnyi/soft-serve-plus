@@ -212,6 +212,11 @@ func TestIsPrivateOrInternal(t *testing.T) {
 		{"3fff::1", true},       // documentation
 		{"3fff:fff::1", true},   // documentation, end of the range
 		{"5f00::1", true},       // SRv6 SIDs
+		{"fec0::1", true},       // deprecated site-local
+		{"feff:ffff::1", true},  // deprecated site-local, end of the range
+		{"ff00::1", true},       // multicast, just past site-local
+		{"100:0:0:1::1", true},  // dummy IPv6 prefix
+		{"100:0:0:2::1", false}, // past the dummy prefix, public
 		{"2001:3::1", false},    // next to benchmarking, public
 		{"2001:30::1", false},   // past ORCHIDv2, public
 		{"3fff:1000::1", false}, // past the documentation range
@@ -503,6 +508,7 @@ var blockedLiterals = []string{
 	"[::ffff:127.0.0.1]:80",       // IPv4-mapped loopback
 	"[::ffff:169.254.169.254]:80", // IPv4-mapped metadata
 	"[fc00::1]:80",                // unique local
+	"[fec0::1]:80",                // deprecated site-local
 	"[fd00:ec2::254]:80",          // AWS metadata over IPv6
 	"[64:ff9b::7f00:1]:80",        // NAT64 of loopback
 	"[2002:7f00:1::1]:80",         // 6to4 of loopback

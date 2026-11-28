@@ -267,6 +267,7 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("64:ff9b::/96"),   // RFC6052 NAT64 well-known prefix
 	netip.MustParsePrefix("64:ff9b:1::/48"), // RFC8215 NAT64 local-use prefix
 	netip.MustParsePrefix("100::/64"),       // RFC6666 discard-only
+	netip.MustParsePrefix("100:0:0:1::/64"), // RFC9780 dummy IPv6 prefix
 	netip.MustParsePrefix("2001::/32"),      // RFC4380 Teredo
 	netip.MustParsePrefix("2001:2::/48"),    // RFC5180 benchmarking
 	netip.MustParsePrefix("2001:10::/28"),   // RFC4843 ORCHID (deprecated)
@@ -277,6 +278,7 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("5f00::/16"),      // RFC9602 SRv6 SIDs
 	netip.MustParsePrefix("fc00::/7"),       // unique local
 	netip.MustParsePrefix("fe80::/10"),      // link-local
+	netip.MustParsePrefix("fec0::/10"),      // RFC3879 deprecated site-local
 	netip.MustParsePrefix("ff00::/8"),       // multicast
 
 	// IPv4-compatible IPv6 (::x.x.x.x), deprecated by RFC4291 but still
