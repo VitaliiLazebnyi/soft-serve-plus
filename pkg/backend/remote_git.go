@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/ssrf"
 )
 
@@ -48,6 +49,12 @@ func RunRemoteGit(ctx context.Context, dir string, env []string, args ...string)
 	// the background of any terminal, where a credential prompt would
 	// stop it with SIGTTIN rather than fail.
 	cmd.Env = append(append(os.Environ(), env...), "GIT_TERMINAL_PROMPT=0")
+	if dir != "" {
+		// A command in a repository runs that repository's own hooks,
+		// never those of an operator's core.hooksPath.
+		hp := git.HooksPathConfig(dir)
+		cmd.Env = git.WithConfig(cmd.Env, hp)
+	}
 	// One buffer for both: os/exec then copies them through one pipe, in
 	// the order git wrote them.
 	cmd.Stdout = &out

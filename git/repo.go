@@ -62,7 +62,13 @@ func Init(ctx context.Context, path string, bare bool) (*Repository, error) {
 		path = strings.TrimSuffix(path, ".git") + ".git"
 	}
 
-	err := git.Init(path, git.InitOptions{Bare: bare, CommandOptions: git.CommandOptions{Context: ctx}})
+	opt := git.CommandOptions{Context: ctx}
+	if bare {
+		// A bare repository is a served one: no hook of the operator's
+		// runs for it, only its own (see HooksPathConfig).
+		opt.Envs = hooksEnv(path)
+	}
+	err := git.Init(path, git.InitOptions{Bare: bare, CommandOptions: opt})
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +339,7 @@ func (r *Repository) SymbolicRef(name string, ref string) (string, error) {
 	return r.gm.SymbolicRef(git.SymbolicRefOptions{
 		Name:           name,
 		Ref:            ref,
-		CommandOptions: git.CommandOptions{Context: r.ctx},
+		CommandOptions: r.writeOptions(r.ctx),
 	})
 }
 
@@ -351,4 +357,16 @@ func (r *Repository) WriteBlob(ctx context.Context, id *git.SHA1, w io.Writer) e
 		return err
 	}
 	return nil
+}
+
+// writeOptions returns the options of a git command that updates a ref
+// under ctx. Updating a ref runs git's reference-transaction hook, so the
+// command runs the hooks of the repository's own hooks directory, never
+// those of an operator's core.hooksPath (see HooksPathConfig).
+func (r *Repository) writeOptions(ctx context.Context) git.CommandOptions {
+	dir := r.Path
+	if !r.IsBare {
+		dir = filepath.Join(dir, ".git")
+	}
+	return git.CommandOptions{Context: ctx, Envs: hooksEnv(dir)}
 }

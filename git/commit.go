@@ -177,8 +177,13 @@ func isParseError(err error) bool {
 
 // logIDs runs git log for rev with opt, as git-module's Log does, and
 // returns the IDs it lists. Its error keeps git's *exec.ExitError.
+//
+// The output is read as one ID per line, so the options that put anything
+// else in it, or recode it, are set off whatever the user or system
+// configuration says: log.showSignature prints each signature check before
+// its commit, and i18n.logOutputEncoding recodes the whole output.
 func (r *Repository) logIDs(rev string, opt LogOptions) ([]string, error) {
-	cmd := NewCommand(r.ctx, "log").
+	cmd := NewCommand(r.ctx, "log", "--no-show-signature", "--encoding=UTF-8").
 		AddArgs(opt.Args...).
 		AddArgs("--pretty=" + git.LogFormatHashOnly)
 	if opt.MaxCount > 0 {

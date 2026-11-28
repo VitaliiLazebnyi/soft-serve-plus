@@ -5,6 +5,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -162,5 +164,24 @@ func TestRedactURLs(t *testing.T) {
 		if got := redactURLs(tt.in); got != tt.want {
 			t.Errorf("redactURLs(%q) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+// A git command in a repository runs the repository's own hooks, so a hook
+// of an operator's core.hooksPath cannot abort it.
+func TestRunRemoteGitIgnoresOperatorHooks(t *testing.T) {
+	hooks := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "repo.git")
+	if out, err := exec.CommandContext(t.Context(), "git", "init", "--bare", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+	t.Setenv("GIT_CONFIG_VALUE_0", hooks)
+	if err := RunRemoteGit(t.Context(), dir, nil, "symbolic-ref", "HEAD", "refs/heads/other"); err != nil {
+		t.Fatalf("RunRemoteGit: %v", err)
 	}
 }

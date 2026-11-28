@@ -2,6 +2,8 @@ package git
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -82,6 +84,45 @@ func WithServerConfig(environ []string) []string {
 	}
 	entries := append(ServerConfig(), own...)
 	return append(rest, ConfigEnv(entries...)...)
+}
+
+// WithConfig returns environ with extra added to the git configuration it
+// carries in GIT_CONFIG_*, after the entries already there, so extra wins
+// for a key both set; it is how the server sets what an operator's own
+// GIT_CONFIG_* must not change (see HooksPathConfig). Like WithServerConfig,
+// it returns environ unchanged when its GIT_CONFIG_* is malformed.
+func WithConfig(environ []string, extra ...ConfigEntry) []string {
+	own, rest, ok := splitConfigEnv(environ)
+	if !ok {
+		return environ
+	}
+	return append(rest, ConfigEnv(append(own, extra...)...)...)
+}
+
+// HooksPathConfig returns the entry that makes git run the hooks in the
+// hooks directory of the bare repository at repoPath, which are the
+// server's own, whatever core.hooksPath the server user's configuration or
+// environment sets. The path is absolute: git resolves a relative
+// core.hooksPath against the directory it runs in.
+func HooksPathConfig(repoPath string) ConfigEntry {
+	if abs, err := filepath.Abs(repoPath); err == nil {
+		repoPath = abs
+	}
+	return ConfigEntry{Key: "core.hooksPath", Value: filepath.Join(repoPath, "hooks")}
+}
+
+// hooksEnv returns the GIT_CONFIG_* variables, of the server's environment
+// with core.hooksPath pinned to the hooks of the repository at repoPath, to
+// pass to a git-module command as its environment, which is added to the
+// server's.
+func hooksEnv(repoPath string) []string {
+	var env []string
+	for _, kv := range WithConfig(os.Environ(), HooksPathConfig(repoPath)) {
+		if name, _, _ := strings.Cut(kv, "="); isConfigEnvName(name) {
+			env = append(env, kv)
+		}
+	}
+	return env
 }
 
 // splitConfigEnv returns the git configuration entries environ sets through

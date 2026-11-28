@@ -364,12 +364,6 @@ func TestReceivePackCountedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The repository's hooks run the server binary, which is the test
-	// binary here; point git at no hooks instead.
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
-	t.Setenv("GIT_CONFIG_VALUE_0", t.TempDir())
-
 	// A commit to push, and its pack.
 	work := t.TempDir()
 	gitCmd := func(stdin string, args ...string) []byte {
@@ -569,12 +563,6 @@ func TestSSHPushAfterPushCreatedRemovalCreates(t *testing.T) {
 		}
 	}
 
-	// The repository's hooks run the server binary, which is the test
-	// binary here; point git at no hooks instead.
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
-	t.Setenv("GIT_CONFIG_VALUE_0", t.TempDir())
-
 	// A commit to push, and its pack.
 	work := t.TempDir()
 	gitCmd := func(stdin string, args ...string) []byte {
@@ -642,12 +630,6 @@ func TestSSHPushFixesHeadAfterSessionEnds(t *testing.T) {
 	sessCtx, endSession := context.WithCancel(adminCtx)
 	defer endSession()
 	cmdsOf(ctx).afterReceivePack = endSession
-
-	// The repository's hooks run the server binary, which is the test
-	// binary here; point git at no hooks instead.
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
-	t.Setenv("GIT_CONFIG_VALUE_0", t.TempDir())
 
 	// Only a branch HEAD does not name, so HEAD needs the fix.
 	work := t.TempDir()
@@ -725,12 +707,6 @@ func TestSSHPushToCreateDoesNotWriteReplacedRepository(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-
-	// The repository's hooks run the server binary, which is the test
-	// binary here; point git at no hooks instead.
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
-	t.Setenv("GIT_CONFIG_VALUE_0", t.TempDir())
 
 	// A commit to push, and its pack.
 	work := t.TempDir()

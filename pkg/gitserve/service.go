@@ -219,6 +219,7 @@ func gitServiceHandler(ctx context.Context, svc Service, scmd ServiceCommand) er
 func gitCommand(ctx context.Context, svc Service, scmd ServiceCommand) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git")
 	cmd.Dir = scmd.Dir
+	hooksPath := git.HooksPathConfig(scmd.Dir)
 	cmd.Args = append(cmd.Args, []string{
 		// Enable partial clones
 		"-c", "uploadpack.allowFilter=true",
@@ -226,6 +227,10 @@ func gitCommand(ctx context.Context, svc Service, scmd ServiceCommand) *exec.Cmd
 		"-c", "receive.advertisePushOptions=true",
 		// Disable LFS filters
 		"-c", "filter.lfs.required=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.clean=",
+		// Run the repository's own hooks, which record what a push
+		// updated and enforce the server's rules, whatever core.hooksPath
+		// the server user's configuration sets.
+		"-c", hooksPath.Key + "=" + hooksPath.Value,
 	}...)
 	for _, kv := range scmd.Config {
 		cmd.Args = append(cmd.Args, "-c", kv)

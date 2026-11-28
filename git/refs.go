@@ -42,8 +42,11 @@ func (r *Repository) StashList() ([]*git.Stash, error) {
 // It runs git tag itself rather than git-module's Tags, which first runs
 // `git version` without a context, to choose a sort git has had since 2.5,
 // and keeps a failure of it for the life of the process.
+//
+// The output is read as one name per line, so columns, which column.ui or
+// column.tag can turn on, are turned off.
 func (r *Repository) Tags() ([]string, error) {
-	out, err := NewCommand(r.ctx, "tag", "--list", "--sort=-creatordate").RunInDir(r.Path)
+	out, err := NewCommand(r.ctx, "tag", "--list", "--no-column", "--sort=-creatordate").RunInDir(r.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +77,7 @@ func (r *Repository) RevListCount(maxCount int, revs ...string) (int64, error) {
 func (r *Repository) DeleteBranch(branch string) error {
 	return r.gm.DeleteBranch(branch, git.DeleteBranchOptions{
 		Force:          true,
-		CommandOptions: git.CommandOptions{Context: context.WithoutCancel(r.ctx)},
+		CommandOptions: r.writeOptions(context.WithoutCancel(r.ctx)),
 	})
 }
 
@@ -82,7 +85,7 @@ func (r *Repository) DeleteBranch(branch string) error {
 // DeleteBranch, it finishes once started, whatever happens to r's context.
 func (r *Repository) DeleteTag(tag string) error {
 	return r.gm.DeleteTag(tag, git.DeleteTagOptions{
-		CommandOptions: git.CommandOptions{Context: context.WithoutCancel(r.ctx)},
+		CommandOptions: r.writeOptions(context.WithoutCancel(r.ctx)),
 	})
 }
 
