@@ -32,8 +32,7 @@ type repoProperty struct {
 
 // repoProperties are the property commands of `repo`. Each setter acts on
 // the repository the command checked (Backend.SetResolvedHidden and the
-// like), not whatever repository has its name by then; the mirror flag has
-// no such setter yet and is set by name.
+// like), not whatever repository has its name by then.
 //
 // Changing the visibility, the hidden flag or the mirror flag takes admin
 // access: making a private repository public exposes it to everyone and a
