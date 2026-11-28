@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -679,10 +680,29 @@ func renderJSON(w http.ResponseWriter, logger *log.Logger, statusCode int, v int
 	}
 }
 
+// acceptsLFS reports whether the Accept headers of r list the LFS media type
+// itself, with any parameters and a quality other than 0. A wildcard does not
+// count, and a missing header does not either.
+func acceptsLFS(r *http.Request) bool {
+	for _, header := range r.Header.Values("Accept") {
+		for _, value := range strings.Split(header, ",") {
+			mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(value))
+			if err != nil || mediaType != lfs.MediaType {
+				continue
+			}
+			if q, err := strconv.ParseFloat(params["q"], 64); params["q"] != "" && (err != nil || q <= 0) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // lfsAccepts answers 406 unless the client accepts the LFS media type, and
 // reports whether it does. logger is the request's logger.
 func lfsAccepts(w http.ResponseWriter, r *http.Request, logger *log.Logger) bool {
-	if !strings.HasPrefix(r.Header.Get("Accept"), lfs.MediaType) {
+	if !acceptsLFS(r) {
 		renderJSON(w, logger, http.StatusNotAcceptable, lfs.ErrorResponse{
 			Message: "Not Acceptable: the Accept header must be " + lfs.MediaType,
 		})

@@ -1941,3 +1941,38 @@ func TestLFSUploadOfStoredObjectChecksLengthFirst(t *testing.T) {
 	}
 	e.assertNoTempFiles(t)
 }
+
+// TestAcceptsLFS checks which Accept headers count as accepting the LFS media
+// type: it must be listed itself, as one of several values or with
+// parameters, not merely start the header.
+func TestAcceptsLFS(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		accept []string
+		want   bool
+	}{
+		{[]string{lfs.MediaType}, true},
+		{[]string{"Application/Vnd.Git-LFS+JSON"}, true},
+		{[]string{lfs.MediaType + "; charset=utf-8"}, true},
+		{[]string{"application/json, " + lfs.MediaType}, true},
+		{[]string{"application/json", lfs.MediaType}, true},
+		{[]string{lfs.MediaType + ";q=0.5"}, true},
+		{[]string{lfs.MediaType + ", application/json"}, true},
+		{nil, false},
+		{[]string{""}, false},
+		{[]string{"application/json"}, false},
+		{[]string{lfs.MediaType + "x"}, false},
+		{[]string{"*/*"}, false},
+		{[]string{"application/*"}, false},
+		{[]string{lfs.MediaType + ";q=0"}, false},
+		{[]string{";;"}, false},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+		for _, a := range tc.accept {
+			req.Header.Add("Accept", a)
+		}
+		if got := acceptsLFS(req); got != tc.want {
+			t.Errorf("acceptsLFS(%q) = %v, want %v", tc.accept, got, tc.want)
+		}
+	}
+}
