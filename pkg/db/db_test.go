@@ -1341,3 +1341,80 @@ func TestOpenEmptyTxlockBeginsImmediate(t *testing.T) {
 		t.Errorf("write transaction while another connection holds the write lock: called = %v, err = %v; want it to fail at BEGIN", called, err)
 	}
 }
+
+// The connect timeout counts as set by what the data source and the
+// environment set, not by the word appearing in them: in a password, a
+// database name or a quoted value.
+func TestPostgresConnectTimeoutSet(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		dsn  string
+		env  string
+		want bool
+	}{
+		{name: "none", dsn: "postgres://u@localhost/soft", want: false},
+		{name: "none, key/value", dsn: "host=localhost user=u dbname=soft", want: false},
+		{name: "url query", dsn: "postgres://u@localhost/soft?sslmode=disable&connect_timeout=3", want: true},
+		{name: "url query, postgresql scheme", dsn: "postgresql://u@localhost/soft?connect_timeout=3", want: true},
+		{name: "url query, zero", dsn: "postgres://u@localhost/soft?connect_timeout=0", want: true},
+		{name: "url query, empty", dsn: "postgres://u@localhost/soft?connect_timeout=", want: false},
+		{name: "url password", dsn: "postgres://u:connect_timeout@localhost/soft", want: false},
+		{name: "url dbname", dsn: "postgres://u@localhost/connect_timeout", want: false},
+		{name: "url other parameter's value", dsn: "postgres://u@localhost/soft?application_name=connect_timeout", want: false},
+		{name: "key/value", dsn: "host=localhost connect_timeout=7 user=u", want: true},
+		{name: "key/value, zero", dsn: "host=localhost connect_timeout=0", want: true},
+		{name: "key/value, spaces around =", dsn: "host=localhost connect_timeout = 7", want: true},
+		{name: "key/value, quoted value", dsn: "host=localhost connect_timeout='7'", want: true},
+		{name: "key/value, empty", dsn: "host=localhost connect_timeout=", want: false},
+		{name: "key/value password", dsn: "host=localhost password=connect_timeout=1", want: false},
+		{name: "key/value quoted password", dsn: "host=localhost password='x connect_timeout=1 y'", want: false},
+		{name: "key/value quoted password with escaped quote", dsn: `host=localhost password='it\'s connect_timeout=1' user=u`, want: false},
+		{name: "key/value dbname", dsn: "host=localhost dbname=connect_timeout", want: false},
+		{name: "key/value quoted dbname", dsn: "host=localhost dbname='connect_timeout'", want: false},
+		{name: "key/value quoted password, then the key", dsn: "password='a b' connect_timeout=2", want: true},
+		{name: "environment", dsn: "host=localhost", env: "5", want: true},
+		{name: "environment, zero", dsn: "host=localhost", env: "0", want: true},
+		{name: "environment, url", dsn: "postgres://u@localhost/soft", env: "5", want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PGCONNECT_TIMEOUT", tt.env)
+			if got := postgresConnectTimeoutSet(tt.dsn); got != tt.want {
+				t.Errorf("postgresConnectTimeoutSet(%q) with PGCONNECT_TIMEOUT=%q = %v, want %v", tt.dsn, tt.env, got, tt.want)
+			}
+		})
+	}
+}
+
+// The default connect timeout applies unless a timeout is set, and an
+// explicit 0 (wait forever) is left alone.
+func TestPostgresConfigDefaultConnectTimeout(t *testing.T) {
+	t.Setenv("PGCONNECT_TIMEOUT", "")
+	os.Unsetenv("PGCONNECT_TIMEOUT") //nolint:errcheck
+	for dsn, want := range map[string]time.Duration{
+		"postgres://u:connect_timeout@localhost/soft":               defaultPostgresConnectTimeout,
+		"postgres://u@localhost/connect_timeout":                    defaultPostgresConnectTimeout,
+		"host=localhost password='a connect_timeout=1'":             defaultPostgresConnectTimeout,
+		"host=localhost dbname=connect_timeout":                     defaultPostgresConnectTimeout,
+		"postgres://u@localhost/soft?connect_timeout=":              defaultPostgresConnectTimeout,
+		"postgres://u@localhost/soft?connect_timeout=0":             0,
+		"host=localhost password=connect_timeout connect_timeout=0": 0,
+		"host=localhost connect_timeout='2'":                        2 * time.Second,
+	} {
+		cfg, err := postgresConfig(dsn, defaultPostgresConnectTimeout)
+		if err != nil {
+			t.Fatalf("postgresConfig(%q): %v", dsn, err)
+		}
+		if cfg.ConnectTimeout != want {
+			t.Errorf("postgresConfig(%q).ConnectTimeout = %v, want %v", dsn, cfg.ConnectTimeout, want)
+		}
+	}
+
+	t.Setenv("PGCONNECT_TIMEOUT", "0")
+	cfg, err := postgresConfig("host=localhost", defaultPostgresConnectTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ConnectTimeout != 0 {
+		t.Errorf("ConnectTimeout with PGCONNECT_TIMEOUT=0 = %v, want 0", cfg.ConnectTimeout)
+	}
+}

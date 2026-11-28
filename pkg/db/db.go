@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"charm.land/log/v2"
 	"github.com/jmoiron/sqlx"
@@ -119,21 +120,84 @@ func postgresConfig(dsn string, timeout time.Duration) (pq.Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	if !postgresConnectTimeoutSet(dsn) {
+	// A timeout above zero came from the data source, the environment or a
+	// service file; zero is unset, unless the data source or the environment
+	// says it is 0.
+	if cfg.ConnectTimeout == 0 && !postgresConnectTimeoutSet(dsn) {
 		cfg.ConnectTimeout = timeout
 	}
 	return cfg, nil
 }
 
 // postgresConnectTimeoutSet reports whether the data source or the
-// environment names a connect_timeout. A data source in URL form names it as
-// a query parameter, a key/value one as a key; either way the word appears in
-// it, and lib/pq rejects a parameter it does not know.
+// environment sets a connect_timeout, 0 (wait forever) included. A non-empty
+// PGCONNECT_TIMEOUT does; so does a non-empty connect_timeout among the
+// parameters of the data source, which are the query of a URL or the keys of
+// a key/value string. The word in a password or a database name does not.
+// An empty value counts as not set, as lib/pq's URL form treats it.
 func postgresConnectTimeoutSet(dsn string) bool {
-	if _, ok := os.LookupEnv("PGCONNECT_TIMEOUT"); ok {
+	if os.Getenv("PGCONNECT_TIMEOUT") != "" {
 		return true
 	}
-	return strings.Contains(dsn, "connect_timeout")
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		return err == nil && u.Query().Get("connect_timeout") != ""
+	}
+	return postgresKeywords(dsn)["connect_timeout"] != ""
+}
+
+// postgresKeywords splits a key/value data source into its keys and values,
+// as lib/pq does (after libpq's conninfo_parse): keys and values separated
+// by "=" and spaces, a value plain with backslash escapes or in single
+// quotes with backslash escapes. A string that does not parse gives the
+// keys read before the error; lib/pq rejects it anyway.
+func postgresKeywords(dsn string) map[string]string {
+	opt := make(map[string]string)
+	s := []rune(dsn)
+	i := 0
+	skipSpaces := func() {
+		for i < len(s) && unicode.IsSpace(s[i]) {
+			i++
+		}
+	}
+	for {
+		skipSpaces()
+		if i >= len(s) {
+			return opt
+		}
+		start := i
+		for i < len(s) && !unicode.IsSpace(s[i]) && s[i] != '=' {
+			i++
+		}
+		key := string(s[start:i])
+		skipSpaces()
+		if i >= len(s) || s[i] != '=' {
+			return opt
+		}
+		i++
+		skipSpaces()
+		var val []rune
+		switch {
+		case i >= len(s):
+		case s[i] == '\'':
+			i++
+			for ; i < len(s) && s[i] != '\''; i++ {
+				if s[i] == '\\' && i+1 < len(s) {
+					i++
+				}
+				val = append(val, s[i])
+			}
+			i++
+		default:
+			for ; i < len(s) && !unicode.IsSpace(s[i]); i++ {
+				if s[i] == '\\' && i+1 < len(s) {
+					i++
+				}
+				val = append(val, s[i])
+			}
+		}
+		opt[key] = string(val)
+	}
 }
 
 // defaultSqliteBusyTimeout is the busy timeout, in milliseconds, a SQLite
