@@ -106,7 +106,11 @@ func (d *Backend) ReadableForUser(ctx context.Context, name string, user proto.U
 }
 
 // readable is Readable with the caller's admin status already decided.
-func (d *Backend) readable(ctx context.Context, name string, user proto.User, admin bool) (proto.Repository, access.Level, error) {
+// Its lookups run under accessLookupTimeout together; the repository
+// returned does not hold the lookup's context.
+func (d *Backend) readable(ctx context.Context, name string, user proto.User, admin bool) (_ proto.Repository, _ access.Level, err error) {
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 	name = proto.SanitizeRepo(name)
 	r, collab, err := d.repositoryWithCollab(ctx, name, user)
 	if err != nil {
@@ -264,7 +268,11 @@ func repoAccessLevel(r proto.Repository, user proto.User, anon, collabAccess acc
 // user's collaborations once for the whole list instead of once per
 // repository. Like Readable, it leaves out a row whose directory is gone
 // for everyone but admins, who are listed every row.
-func (d *Backend) ReadableRepositories(ctx context.Context, user proto.User) ([]proto.Repository, error) {
+// Its lookups run under accessLookupTimeout together; the repositories
+// returned hold no context.
+func (d *Backend) ReadableRepositories(ctx context.Context, user proto.User) (_ []proto.Repository, err error) {
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 	repos, err := d.Repositories(ctx)
 	if err != nil {
 		return nil, err
@@ -310,15 +318,20 @@ func (d *Backend) ReadableRepositories(ctx context.Context, user proto.User) ([]
 // ctx, is listed every repository. The session's key is not looked up again,
 // as for ReadableForUser, so a failed lookup cannot turn the list into the
 // anonymous one; an error listing the repositories is returned.
-func (d *Backend) ReadableRepositoriesForUser(ctx context.Context, user proto.User) ([]proto.Repository, error) {
+// The lookups run under accessLookupTimeout.
+func (d *Backend) ReadableRepositoriesForUser(ctx context.Context, user proto.User) (_ []proto.Repository, err error) {
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 	if d.IsServerAdmin(ctx, user) {
 		return d.Repositories(ctx)
 	}
 	return d.ReadableRepositories(ctx, user)
 }
 
-// User finds a user by username.
-func (d *Backend) User(ctx context.Context, username string) (proto.User, error) {
+// User finds a user by username. The lookup runs under accessLookupTimeout.
+func (d *Backend) User(ctx context.Context, username string) (_ proto.User, err error) {
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 	username = strings.ToLower(username)
 	if err := proto.ValidateUsername(username); err != nil {
 		return nil, err
@@ -396,7 +409,10 @@ func (e *AdminKeyNonAdminOwnerError) Error() string {
 func (e *AdminKeyNonAdminOwnerError) Unwrap() error { return proto.ErrUserNotFound }
 
 // UserByPublicKey finds a user by public key.
-func (d *Backend) UserByPublicKey(ctx context.Context, pk ssh.PublicKey) (proto.User, error) {
+// The lookup runs under accessLookupTimeout.
+func (d *Backend) UserByPublicKey(ctx context.Context, pk ssh.PublicKey) (_ proto.User, err error) {
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 	var m models.User
 	var pks []ssh.PublicKey
 	if err := d.db.ReadTransactionContext(ctx, func(tx *db.Tx) error {
@@ -437,7 +453,10 @@ func (d *Backend) UserByPublicKey(ctx context.Context, pk ssh.PublicKey) (proto.
 
 // UserByAccessToken finds a user by access token.
 // This also validates the token for expiration and returns proto.ErrTokenExpired.
-func (d *Backend) UserByAccessToken(ctx context.Context, token string) (proto.User, error) {
+// The lookup runs under accessLookupTimeout.
+func (d *Backend) UserByAccessToken(ctx context.Context, token string) (_ proto.User, err error) {
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 	var m models.User
 	var pks []ssh.PublicKey
 	token = HashToken(token)

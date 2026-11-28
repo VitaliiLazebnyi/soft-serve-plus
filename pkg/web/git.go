@@ -142,20 +142,23 @@ func (g gitRoute) allowed() []string {
 	return allowed
 }
 
+// The git counters have no labels: a label made from the repository name or
+// the request path would grow with what clients send and show private
+// repository names on the stats port, as item 97 removed for SSH.
 var (
-	gitHTTPReceiveCounter = promauto.NewCounterVec(prometheus.CounterOpts{
+	gitHTTPReceiveCounter = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "soft_serve",
 		Subsystem: "http",
 		Name:      "git_receive_pack_total",
 		Help:      "The total number of git push requests",
-	}, []string{"repo"})
+	})
 
-	gitHTTPUploadCounter = promauto.NewCounterVec(prometheus.CounterOpts{
+	gitHTTPUploadCounter = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "soft_serve",
 		Subsystem: "http",
 		Name:      "git_upload_pack_total",
 		Help:      "The total number of git fetch/pull requests",
-	}, []string{"repo", "file"})
+	})
 )
 
 // withParams sanitizes the repository name in the URL variables of the go
@@ -910,7 +913,7 @@ func (s *server) afterPush(ctx context.Context, logger *log.Logger, repo proto.R
 func (s *server) getInfoRefs(w http.ResponseWriter, r *http.Request, gr *gitRequest) {
 	logger := gr.logger
 	ctx := r.Context()
-	dir, repoName, file, service := gr.dir, gr.name, gr.file, gr.service
+	dir, service := gr.dir, gr.service
 	protocol := r.Header.Get("Git-Protocol")
 
 	if !isSmartService(service) {
@@ -974,12 +977,15 @@ func (s *server) getInfoRefs(w http.ResponseWriter, r *http.Request, gr *gitRequ
 	// push whose pack is larger than http.postBuffer first sends a probe
 	// receive-pack RPC holding only a flush packet, then the real one.
 	// A push with nothing to send sends no RPC, and is still counted,
-	// as over SSH.
-	switch service {
-	case gitserve.UploadPackService:
-		gitHTTPUploadCounter.WithLabelValues(repoName, file).Inc()
-	case gitserve.ReceivePackService:
-		gitHTTPReceiveCounter.WithLabelValues(repoName).Inc()
+	// as over SSH. A HEAD request only checks the route, so it is not
+	// counted.
+	if r.Method != http.MethodHead {
+		switch service {
+		case gitserve.UploadPackService:
+			gitHTTPUploadCounter.Inc()
+		case gitserve.ReceivePackService:
+			gitHTTPReceiveCounter.Inc()
+		}
 	}
 
 	refs.begin()

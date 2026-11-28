@@ -28,11 +28,14 @@ func (d *Backend) AllowKeyless(ctx context.Context) bool {
 }
 
 // AllowKeylessSetting is AllowKeyless with the error of a failed lookup
-// returned rather than read as "no". It does not log the error.
-func (d *Backend) AllowKeylessSetting(ctx context.Context) (bool, error) {
+// returned rather than read as "no". It does not log the error. The lookup
+// runs under accessLookupTimeout.
+func (d *Backend) AllowKeylessSetting(ctx context.Context) (_ bool, err error) {
 	if d.cfg.AllowKeyless != nil {
 		return *d.cfg.AllowKeyless, nil
 	}
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 
 	allow, err := d.store.GetAllowKeylessAccess(ctx, d.db)
 	if err != nil {
@@ -84,11 +87,13 @@ func (d *Backend) AnonAccessSetting(ctx context.Context) (access.Level, error) {
 	return d.anonAccess(ctx)
 }
 
-// anonAccess is AnonAccessSetting.
-func (d *Backend) anonAccess(ctx context.Context) (access.Level, error) {
+// anonAccess is AnonAccessSetting. The lookup runs under accessLookupTimeout.
+func (d *Backend) anonAccess(ctx context.Context) (_ access.Level, err error) {
 	if d.cfg.AnonAccess != nil {
 		return *d.cfg.AnonAccess, nil
 	}
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 
 	level, err := d.store.GetAnonAccess(ctx, d.db)
 	if err != nil {

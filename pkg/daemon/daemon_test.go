@@ -61,16 +61,14 @@ func dialDaemonAt(t *testing.T, addr string) net.Conn {
 // startIdleDaemon has passed.
 const idleWait = time.Minute
 
-// patience is the request and access timeout of the tests' daemons: far
-// past any wait of the tests, so that a client or a database lookup slowed
-// or paused for however long a test waits does not run out of it. A test
-// of one of these timeouts sets its own.
+// patience is the request timeout of the tests' daemons: far past any wait
+// of the tests, so that a client slowed or paused for however long a test
+// waits does not run out of it. A test of the timeout sets its own.
 const patience = time.Hour
 
-// patient gives d the request and access timeouts patience.
+// patient gives d the request timeout patience.
 func patient(d *Server) {
 	d.requestTimeout = patience
-	d.accessTimeout = patience
 }
 
 // startIdleDaemon serves a daemon like the test daemon but with an idle
@@ -635,8 +633,7 @@ func TestUploadPackCounted(t *testing.T) {
 		t.Fatalf("failed to create private repo: %v", err)
 	}
 
-	served := testutil.ToFloat64(uploadPackGitCounter.WithLabelValues("counted"))
-	refused := testutil.ToFloat64(uploadPackGitCounter.WithLabelValues("counted-private"))
+	before := testutil.ToFloat64(uploadPackGitCounter)
 	for range 2 {
 		if _, err := requestUploadPack(t, "counted"); err != nil {
 			t.Fatalf("public repo was refused: %v", err)
@@ -646,11 +643,13 @@ func TestUploadPackCounted(t *testing.T) {
 		t.Fatal("private repo was served")
 	}
 
-	if got := testutil.ToFloat64(uploadPackGitCounter.WithLabelValues("counted")) - served; got != 2 {
-		t.Errorf("upload-pack counter for a served repo = %v, want 2", got)
+	// Two served requests count; the refused one does not. The counter has
+	// no repository label, so no name adds a series.
+	if got := testutil.ToFloat64(uploadPackGitCounter) - before; got != 2 {
+		t.Errorf("upload-pack counter = %v, want 2 (served counted, refused not)", got)
 	}
-	if got := testutil.ToFloat64(uploadPackGitCounter.WithLabelValues("counted-private")) - refused; got != 0 {
-		t.Errorf("upload-pack counter for a refused repo = %v, want 0", got)
+	if got := testutil.CollectAndCount(uploadPackGitCounter); got != 1 {
+		t.Errorf("upload-pack series = %v, want 1", got)
 	}
 
 	mfs, err := prometheus.DefaultGatherer.Gather()
@@ -1867,34 +1866,6 @@ func sampleCount(t *testing.T, service gitserve.Service) uint64 {
 		}
 	}
 	return 0
-}
-
-// The access checks run under accessTimeout: a database lookup that runs
-// out of time refuses the request instead of waiting on the database.
-func TestReadableAccessTimeout(t *testing.T) {
-	if _, err := testBackend.CreateRepository(context.Background(), "timeout-public", fixtureAdmin(t, testBackend), proto.RepositoryOptions{}); err != nil && !errors.Is(err, proto.ErrRepoExist) {
-		t.Fatalf("failed to create repo: %v", err)
-	}
-	d, err := NewServer(testDaemon.cfg, testBackend, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.accessTimeout != defaultAccessTimeout {
-		t.Fatalf("accessTimeout = %v, want %v", d.accessTimeout, defaultAccessTimeout)
-	}
-	// The lookup that must succeed gets as long as a slowed database may
-	// take.
-	d.accessTimeout = patience
-	if ok, err := d.readable(context.Background(), "timeout-public"); !ok || err != nil {
-		t.Fatalf("public repository is not readable: %v", err)
-	}
-	// A deadline already in the past expires before any query runs. A tiny
-	// positive timeout is not enough: on Windows the timer can fire after the
-	// fast checks have finished.
-	d.accessTimeout = -time.Second
-	if ok, _ := d.readable(context.Background(), "timeout-public"); ok {
-		t.Fatal("public repository is readable although the access checks ran out of time")
-	}
 }
 
 // An accepted request is logged at Info level and timed; a refused one is

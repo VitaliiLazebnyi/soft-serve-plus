@@ -25,20 +25,23 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
+// The git counters have no repository label: the name comes from the client
+// and would make the series unbounded and show private names on the stats
+// port, as item 97 removed for SSH.
 var (
-	uploadPackGitCounter = promauto.NewCounterVec(prometheus.CounterOpts{
+	uploadPackGitCounter = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "soft_serve",
 		Subsystem: "daemon",
 		Name:      "git_upload_pack_total",
 		Help:      "The total number of git-upload-pack requests",
-	}, []string{"repo"})
+	})
 
-	uploadArchiveGitCounter = promauto.NewCounterVec(prometheus.CounterOpts{
+	uploadArchiveGitCounter = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "soft_serve",
 		Subsystem: "daemon",
 		Name:      "git_upload_archive_total",
 		Help:      "The total number of git-upload-archive requests",
-	}, []string{"repo"})
+	})
 
 	// requestSeconds is labelled with the service only: the repository name
 	// comes from the client and would make the label set unbounded.
@@ -50,11 +53,6 @@ var (
 		Buckets:   []float64{.01, .05, .1, .5, 1, 5, 10, 30, 60, 300, 900},
 	}, []string{"service"})
 )
-
-// defaultAccessTimeout bounds the database lookups that decide whether the
-// daemon may serve a request, so that a slow or stuck database refuses the
-// client instead of holding its connection until the idle or max timeout.
-const defaultAccessTimeout = 10 * time.Second
 
 // ErrServerClosed indicates that the server has been closed.
 var ErrServerClosed = fmt.Errorf("git: %w", net.ErrClosed)
@@ -80,9 +78,6 @@ type Server struct {
 	done           atomic.Bool // indicates if the server has been closed
 	listeners      []net.Listener
 	liMu           sync.Mutex
-
-	// accessTimeout bounds the access checks of each request.
-	accessTimeout time.Duration
 
 	// refuseLinger bounds how long a refusal waits for the client to hang
 	// up; see refuse.
@@ -139,9 +134,8 @@ func NewServer(cfg *config.Config, be *backend.Backend, logger *log.Logger) (*Se
 		conns:          newConnections(),
 		logger:         logger.WithPrefix("gitdaemon"),
 
-		accessTimeout: defaultAccessTimeout,
-		refuseLinger:  refuseLinger,
-		refusing:      make(chan struct{}, maxRefusing),
+		refuseLinger: refuseLinger,
+		refusing:     make(chan struct{}, maxRefusing),
 	}
 	return d, nil
 }
@@ -378,12 +372,10 @@ func (d *Server) requestContext() (context.Context, context.CancelFunc) {
 }
 
 // readable reports whether the anonymous daemon may serve the repository
-// name. Its database lookups get at most accessTimeout. The error is set
+// name. Its database lookups are bounded by the backend. The error is set
 // when a lookup failed, one that ran out of time included; the request is
 // then refused as a server fault.
 func (d *Server) readable(ctx context.Context, name string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, d.accessTimeout)
-	defer cancel()
 	allow, err := d.be.AllowKeylessSetting(ctx)
 	if err != nil || !allow {
 		return false, err
@@ -468,7 +460,7 @@ type gitRequest struct {
 
 // counter returns the metric that counts the served requests of the
 // request's service.
-func (r gitRequest) counter() *prometheus.CounterVec {
+func (r gitRequest) counter() prometheus.Counter {
 	if r.service == gitserve.UploadArchiveService {
 		return uploadArchiveGitCounter
 	}
@@ -549,7 +541,7 @@ func (d *Server) authorize(ctx context.Context, req gitRequest) error {
 // serve runs git for an authorized request, with c as its input and output.
 func (d *Server) serve(ctx context.Context, c *serverConn, req gitRequest) {
 	service, name := req.service, req.name
-	req.counter().WithLabelValues(name).Inc()
+	req.counter().Inc()
 
 	start := time.Now()
 	d.logger.Info("git: accepted request", "remote", c.RemoteAddr(), "service", service, "repo", name)
