@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -168,7 +169,8 @@ func main() {
 // reads neither.
 func run(ctx context.Context, args []string) int {
 	rootCmd.SetArgs(args)
-	if isHookCommand(args) {
+	isHook := isHookCommand(args)
+	if isHook {
 		f, ok := loadHookEnv(hookEnv)
 		if !ok {
 			return 1
@@ -180,10 +182,30 @@ func run(ctx context.Context, args []string) int {
 
 	// GOMAXPROCS is left to the runtime, which follows the cgroup CPU limit.
 
+	// A hook's stderr is relayed to the git client as "remote:" lines, so
+	// cobra's "Error:" line, which can quote server paths, is off for it.
+	rootCmd.SilenceErrors = isHook
 	if err := rootCmd.ExecuteContext(ctx); err != nil {
+		if isHook {
+			reportHookError(err)
+		}
 		return 1
 	}
 	return 0
+}
+
+// reportHookError tells the client why a hook command failed. The details go
+// to the hook log, and the client is told only that the server failed. A
+// custom hook that exited with a status said what it had to itself; the
+// exit status of soft is what rejects the push.
+func reportHookError(err error) {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		log.Error("hook: the custom hook failed", "err", err)
+		return
+	}
+	log.Error("hook: failed", "err", err)
+	fmt.Fprintln(rootCmd.ErrOrStderr(), errHookInternal)
 }
 
 // loadServerConfig is the cmd.Loader of serve and admin's subcommands: it
