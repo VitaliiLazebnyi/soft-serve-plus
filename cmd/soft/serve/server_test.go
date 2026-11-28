@@ -1025,8 +1025,8 @@ func (b *syncBuffer) String() string {
 }
 
 // Close, which waits for no delivery, still closes the delivery queue, so
-// no new delivery starts: a push afterwards to a repository with a push
-// webhook is skipped, not sent.
+// no new delivery starts: an event afterwards for a repository with a
+// webhook is skipped, not sent, and the work of a push is refused.
 func TestCloseStopsDeliveries(t *testing.T) {
 	// The backend logs to the default logger it finds when it is built.
 	old := log.Default()
@@ -1050,18 +1050,25 @@ func TestCloseStopsDeliveries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Backend.CreateWebhook(ctx, repo, backend.WebhookInput{URL: "http://127.0.0.1:1/hook", ContentType: webhook.ContentTypeJSON, Events: []webhook.Event{webhook.EventPush}, Active: true}); err != nil {
+	if err := s.Backend.CreateWebhook(ctx, repo, backend.WebhookInput{URL: "http://127.0.0.1:1/hook", ContentType: webhook.ContentTypeJSON, Events: []webhook.Event{webhook.EventPush, webhook.EventBranchTagCreate}, Active: true}); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
+	zero, one := strings.Repeat("0", 40), strings.Repeat("1", 40)
+	if err := s.Backend.SendBranchTagEvent(ctx, owner, repo, "refs/heads/main", zero, one); err != nil {
+		t.Fatal(err)
+	}
+	if out := logs.String(); !strings.Contains(out, "webhook event skipped: server is shutting down") {
+		t.Errorf("an event after Close was not skipped: the delivery queue is open:\n%s", out)
+	}
 	s.Backend.AfterPush(ctx, repo, owner, []hooks.HookArg{{
 		OldSha: strings.Repeat("0", 40), NewSha: strings.Repeat("1", 40), RefName: "refs/heads/main",
 	}})
-	if out := logs.String(); !strings.Contains(out, "push webhook events skipped: server is shutting down") {
-		t.Errorf("a push after Close was not skipped: the delivery queue is open:\n%s", out)
+	if out := logs.String(); !strings.Contains(out, "push work skipped: server is shutting down") {
+		t.Errorf("a push after Close was not refused:\n%s", out)
 	}
 }
 
