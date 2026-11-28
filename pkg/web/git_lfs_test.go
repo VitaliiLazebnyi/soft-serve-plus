@@ -1191,9 +1191,8 @@ func TestLFSBatchUploadOmitsActionsForPresentObjects(t *testing.T) {
 }
 
 // TestLFSUploadRestoresMissingObject checks that an upload of an object that
-// is recorded but whose file is gone or truncated stores it again, rather than
-// skip it because the object is recorded. A file of the right size is taken
-// as stored, as in the batch API: neither hashes it.
+// is recorded but whose file is gone or damaged stores it again, rather than
+// skip it because the object is recorded.
 func TestLFSUploadRestoresMissingObject(t *testing.T) {
 	t.Parallel()
 	const content = "restore me"
@@ -1211,6 +1210,12 @@ func TestLFSUploadRestoresMissingObject(t *testing.T) {
 		{"file truncated", func(t *testing.T, objPath string) {
 			t.Helper()
 			if err := os.WriteFile(objPath, []byte(content[:3]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"file corrupted", func(t *testing.T, objPath string) {
+			t.Helper()
+			if err := os.WriteFile(objPath, []byte(strings.ToUpper(content)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -1874,8 +1879,8 @@ func mustUser(t *testing.T, e *lfsUploadEnv) proto.User {
 // TestLFSUploadOfStoredObjectChecksLengthFirst checks a PUT for an oid the
 // server already has. A chunked body is refused with 411 and a body of another
 // length than the stored object with 422, both without reading the body or
-// the stored file; a re-upload with the right length is answered 200 from the
-// file's size alone, without hashing it or storing it twice.
+// the stored file; a re-upload with the right length is stored like any other
+// body, which repairs a damaged file of the same size and records nothing twice.
 func TestLFSUploadOfStoredObjectChecksLengthFirst(t *testing.T) {
 	t.Parallel()
 	e := newLFSUploadEnv(t)
@@ -1885,8 +1890,7 @@ func TestLFSUploadOfStoredObjectChecksLengthFirst(t *testing.T) {
 		t.Fatalf("upload: got status %d: %s", w.Code, w.Body.String())
 	}
 
-	// Damage the file without changing its size: a handler that read it
-	// would notice, one that stats it does not.
+	// Damage the file without changing its size.
 	damaged := strings.Repeat("x", len(content))
 	if err := os.WriteFile(e.objectPath(oid), []byte(damaged), 0o600); err != nil {
 		t.Fatal(err)
@@ -1929,15 +1933,20 @@ func TestLFSUploadOfStoredObjectChecksLengthFirst(t *testing.T) {
 		}
 	}
 
+	if got, err := os.ReadFile(e.objectPath(oid)); err != nil || string(got) != damaged {
+		t.Errorf("a refused request changed the stored file: %q (%v)", got, err)
+	}
 	if w := put(strings.NewReader(content), int64(len(content))); w.Code != http.StatusOK {
 		t.Errorf("re-upload: got status %d, want 200: %s", w.Code, w.Body.String())
 	}
+	// The refused requests left the damaged file alone; the valid one
+	// repaired it.
 	got, err := os.ReadFile(e.objectPath(oid))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != damaged {
-		t.Errorf("the stored file was rewritten or re-hashed: %q", got)
+	if string(got) != content {
+		t.Errorf("stored content %q, want the repaired %q", got, content)
 	}
 	e.assertNoTempFiles(t)
 }

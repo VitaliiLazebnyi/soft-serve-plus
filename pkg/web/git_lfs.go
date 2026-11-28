@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -504,33 +503,19 @@ func (s *server) serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request, g
 	}
 
 	// NOTE: Git LFS client will retry uploading the same object if there was a
-	// partial error, so we need to skip existing objects. The object exists
-	// only if it is recorded and its file is in place: a recorded object
-	// whose file is gone or damaged is stored again, which restores it. The
-	// check is a stat, as in the batch API, not a read of the stored file.
+	// partial error, so a recorded object is not an error. Its body is stored
+	// like any other: StoreObject hashes the incoming body, writes the file
+	// only if the hash is the oid, and counts the existing row as success, so
+	// a stored file that is gone or damaged is restored. The stored file is
+	// never read here.
 	if obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), oid); err == nil {
 		// The oid fixes the object's content, so a body of another length
-		// cannot be it. Say so without reading the body or the stored file.
+		// cannot be it. Say so without reading the body.
 		if size != obj.Size {
 			logger.Info("object size mismatch", "oid", oid, "size", size, "stored", obj.Size)
 			renderJSON(w, gr.logger, http.StatusUnprocessableEntity, lfs.ErrorResponse{
 				Message: "object size does not match content length",
 			})
-			return
-		}
-		present, err := lfsObjectPresent(strg, obj, true, lfs.Pointer{Oid: oid, Size: size})
-		if err != nil {
-			logger.Error("error checking object", "oid", oid, "err", err)
-			renderJSON(w, gr.logger, http.StatusInternalServerError, lfs.ErrorResponse{
-				Message: "internal server error",
-			})
-			return
-		}
-		if present {
-			// Object exists, skip request. The body is as long as the stored
-			// object, so reading it out is bounded by that.
-			io.Copy(io.Discard, io.LimitReader(r.Body, size)) //nolint: errcheck
-			renderStatus(w, http.StatusOK)
 			return
 		}
 	} else if !errors.Is(err, db.ErrRecordNotFound) {
