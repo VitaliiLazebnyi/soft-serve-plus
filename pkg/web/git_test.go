@@ -860,12 +860,11 @@ func TestServiceRPCBadGzip(t *testing.T) {
 	}
 }
 
-// httpGitCounts returns the HTTP fetch and push counters for repo. The
-// counters are the process's, and other tests fetch the same names, so the
-// tests that read them do not run in parallel.
-func httpGitCounts(repo string) (fetches, pushes float64) {
-	return testutil.ToFloat64(gitHTTPUploadCounter.WithLabelValues(repo, "info/refs")),
-		testutil.ToFloat64(gitHTTPReceiveCounter.WithLabelValues(repo))
+// httpGitCounts returns the HTTP fetch and push counters. They are the
+// process's, and other tests fetch and push too, so the tests that read them
+// do not run in parallel.
+func httpGitCounts() (fetches, pushes float64) {
+	return testutil.ToFloat64(gitHTTPUploadCounter), testutil.ToFloat64(gitHTTPReceiveCounter)
 }
 
 // Fetches and pushes over HTTP are counted on their ref advertisement only:
@@ -895,8 +894,7 @@ func TestGitHTTPCounters(t *testing.T) {
 		return w.Code
 	}
 
-	fetches, pushes := httpGitCounts(name)
-	secretFetches, _ := httpGitCounts("secret")
+	fetches, pushes := httpGitCounts()
 
 	// A fetch advertisement and a push advertisement count once each.
 	if got := f.do(http.MethodGet, "/"+name+".git/info/refs?service=git-upload-pack", "").Code; got != http.StatusOK {
@@ -927,16 +925,26 @@ func TestGitHTTPCounters(t *testing.T) {
 		t.Fatal("not true: rpc(\"secret\", \"git-upload-pack\", \"\") != http.StatusOK")
 	}
 
-	gotFetches, gotPushes := httpGitCounts(name)
+	gotFetches, gotPushes := httpGitCounts()
 	if got := gotFetches - fetches; got != 1.0 {
 		t.Fatalf("gotFetches-fetches = %v, want %v", got, 1.0)
 	}
 	if got := gotPushes - pushes; got != 1.0 {
 		t.Fatalf("gotPushes-pushes = %v, want %v", got, 1.0)
 	}
-	gotSecret, _ := httpGitCounts("secret")
-	if got := gotSecret - secretFetches; got != 0.0 {
-		t.Fatalf("gotSecret-secretFetches = %v, want %v", got, 0.0)
+	// A HEAD request only checks the route: it is not a fetch or a push.
+	for _, service := range []string{"git-upload-pack", "git-receive-pack"} {
+		if got := f.do(http.MethodHead, "/"+name+".git/info/refs?service="+service, auth).Code; got != http.StatusOK {
+			t.Fatalf("HEAD info/refs?service=%s = %v, want %v", service, got, http.StatusOK)
+		}
+	}
+	headFetches, headPushes := httpGitCounts()
+	if headFetches != gotFetches || headPushes != gotPushes {
+		t.Fatalf("HEAD advertisements counted: fetches %v -> %v, pushes %v -> %v", gotFetches, headFetches, gotPushes, headPushes)
+	}
+	// The counters carry no label, so no request adds a series.
+	if got := testutil.CollectAndCount(gitHTTPUploadCounter) + testutil.CollectAndCount(gitHTTPReceiveCounter); got != 2 {
+		t.Fatalf("series = %v, want 2", got)
 	}
 }
 
@@ -968,9 +976,9 @@ func TestGitHTTPFetchCountedOnce(t *testing.T) {
 	// counted runs git and returns how much it added to the fetch counter.
 	counted := func(args ...string) float64 {
 		t.Helper()
-		before, _ := httpGitCounts(name)
+		before, _ := httpGitCounts()
 		gitRun(t, args...)
-		after, _ := httpGitCounts(name)
+		after, _ := httpGitCounts()
 		return after - before
 	}
 	for _, version := range []string{"2", "0"} {
@@ -1036,9 +1044,9 @@ func TestGitHTTPPushCountedOnce(t *testing.T) {
 	// counted runs git and returns how much it added to the push counter.
 	counted := func(args ...string) float64 {
 		t.Helper()
-		_, before := httpGitCounts(name)
+		_, before := httpGitCounts()
 		gitRun(t, args...)
-		_, after := httpGitCounts(name)
+		_, after := httpGitCounts()
 		return after - before
 	}
 	push := []string{"-C", work, "-c", "http.postBuffer=65536", "push", "-q", u.String(), "HEAD:refs/heads/main"}
@@ -1073,10 +1081,9 @@ func TestHTTPCountersLabelledByRepository(t *testing.T) {
 		"/" + name + "/.git/.git/x",
 		"/" + name + ".git.git/x",
 	}
-	// The counters are global, so count the series once the one for name
-	// exists: a run before this one (-count=2) may have made it already.
-	count := testutil.ToFloat64(goGetCounter.WithLabelValues(name))
-	series := testutil.CollectAndCount(goGetCounter)
+	// The counters are global, so compare with their values before the
+	// requests.
+	count := testutil.ToFloat64(goGetCounter)
 	for _, p := range goGets {
 		w := f.do(http.MethodGet, p+"?go-get=1", "")
 		if got := w.Code; got != http.StatusOK {
@@ -1086,15 +1093,15 @@ func TestHTTPCountersLabelledByRepository(t *testing.T) {
 			t.Fatal("not true: strings.Contains(w.Body.String(), \"/\"+name+\" git \")")
 		} // resolves to the repository
 	}
-	if got := testutil.CollectAndCount(goGetCounter) - series; got != 0 {
-		t.Fatalf("testutil.CollectAndCount(goGetCounter)-series = %v, want %v", got, 0)
+	if got := testutil.CollectAndCount(goGetCounter); got != 1 {
+		t.Fatalf("testutil.CollectAndCount(goGetCounter) = %v, want 1", got)
 	}
-	if got, want := testutil.ToFloat64(goGetCounter.WithLabelValues(name))-count, float64(len(goGets)); got != want {
-		t.Fatalf("testutil.ToFloat64(goGetCounter.WithLabelValues(name))-count = %v, want %v", got, want)
+	if got, want := testutil.ToFloat64(goGetCounter)-count, float64(len(goGets)); got != want {
+		t.Fatalf("testutil.ToFloat64(goGetCounter)-count = %v, want %v", got, want)
 	}
 
-	fetches, _ := httpGitCounts(name)
-	series = testutil.CollectAndCount(gitHTTPUploadCounter)
+	fetches, _ := httpGitCounts()
+	series := testutil.CollectAndCount(gitHTTPUploadCounter)
 	refs := []string{"/" + name, "/" + name + ".git", "/" + name + ".git.git", "/" + name + "/.git"}
 	for _, p := range refs {
 		if got := f.do(http.MethodGet, p+"/info/refs?service=git-upload-pack", "").Code; got != http.StatusOK {
@@ -1104,7 +1111,7 @@ func TestHTTPCountersLabelledByRepository(t *testing.T) {
 	if got := testutil.CollectAndCount(gitHTTPUploadCounter) - series; got != 0 {
 		t.Fatalf("testutil.CollectAndCount(gitHTTPUploadCounter)-series = %v, want %v", got, 0)
 	}
-	gotFetches, _ := httpGitCounts(name)
+	gotFetches, _ := httpGitCounts()
 	if got, want := gotFetches-fetches, float64(len(refs)); got != want {
 		t.Fatalf("gotFetches-fetches = %v, want %v", got, want)
 	}

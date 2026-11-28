@@ -635,8 +635,7 @@ func TestUploadPackCounted(t *testing.T) {
 		t.Fatalf("failed to create private repo: %v", err)
 	}
 
-	served := testutil.ToFloat64(uploadPackGitCounter.WithLabelValues("counted"))
-	refused := testutil.ToFloat64(uploadPackGitCounter.WithLabelValues("counted-private"))
+	before := testutil.ToFloat64(uploadPackGitCounter)
 	for range 2 {
 		if _, err := requestUploadPack(t, "counted"); err != nil {
 			t.Fatalf("public repo was refused: %v", err)
@@ -646,11 +645,13 @@ func TestUploadPackCounted(t *testing.T) {
 		t.Fatal("private repo was served")
 	}
 
-	if got := testutil.ToFloat64(uploadPackGitCounter.WithLabelValues("counted")) - served; got != 2 {
-		t.Errorf("upload-pack counter for a served repo = %v, want 2", got)
+	// Two served requests count; the refused one does not. The counter has
+	// no repository label, so no name adds a series.
+	if got := testutil.ToFloat64(uploadPackGitCounter) - before; got != 2 {
+		t.Errorf("upload-pack counter = %v, want 2 (served counted, refused not)", got)
 	}
-	if got := testutil.ToFloat64(uploadPackGitCounter.WithLabelValues("counted-private")) - refused; got != 0 {
-		t.Errorf("upload-pack counter for a refused repo = %v, want 0", got)
+	if got := testutil.CollectAndCount(uploadPackGitCounter); got != 1 {
+		t.Errorf("upload-pack series = %v, want 1", got)
 	}
 
 	mfs, err := prometheus.DefaultGatherer.Gather()
