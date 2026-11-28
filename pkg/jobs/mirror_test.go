@@ -1261,3 +1261,93 @@ func TestMirrorPullSyncsConcurrently(t *testing.T) {
 		})
 	}
 }
+
+// A worker acts on the repository the job listed, not on whatever holds its
+// name by the time the worker runs: it fetches nothing and records nothing
+// when the name is gone or belongs to another repository, as after a
+// rename, a delete, or a delete and create again.
+func TestSyncMirrorWorkerListedRepository(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// change turns the listed mirror "a" into something else, and
+		// returns the names of the mirrors that must stay untouched.
+		change func(t *testing.T, ctx context.Context, be *backend.Backend, cfg *config.Config, admin proto.User) []string
+	}{
+		{"renamed", func(t *testing.T, ctx context.Context, be *backend.Backend, _ *config.Config, admin proto.User) []string {
+			if err := be.RenameRepository(proto.WithUserContext(ctx, admin), "a", "b"); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"b"}
+		}},
+		{"renamed and a new mirror under the old name", func(t *testing.T, ctx context.Context, be *backend.Backend, cfg *config.Config, admin proto.User) []string {
+			uctx := proto.WithUserContext(ctx, admin)
+			if err := be.RenameRepository(uctx, "a", "b"); err != nil {
+				t.Fatal(err)
+			}
+			newTestMirror(t, ctx, be, cfg, admin, "a")
+			return []string{"a", "b"}
+		}},
+		{"deleted", func(t *testing.T, ctx context.Context, be *backend.Backend, _ *config.Config, admin proto.User) []string {
+			if err := be.DeleteRepository(proto.WithUserContext(ctx, admin), "a"); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		}},
+		{"deleted and created again", func(t *testing.T, ctx context.Context, be *backend.Backend, cfg *config.Config, admin proto.User) []string {
+			if err := be.DeleteRepository(proto.WithUserContext(ctx, admin), "a"); err != nil {
+				t.Fatal(err)
+			}
+			newTestMirror(t, ctx, be, cfg, admin, "a")
+			return []string{"a"}
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cfg, be := newMirrorJobContext(t)
+			admin, err := be.User(ctx, "admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			newTestMirror(t, ctx, be, cfg, admin, "a")
+			listed, err := be.Repository(ctx, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			others := tc.change(t, ctx, be, cfg, admin)
+
+			var logs syncBuffer
+			m := newTestMirrorPull(t, cfg, be, &logs)
+			fetched := false
+			m.runGit = func(context.Context, string, []string, ...string) error {
+				fetched = true
+				return errors.New("the worker fetched")
+			}
+			m.syncMirrorWorker(ctx, listed)
+
+			if fetched {
+				t.Error("the worker fetched a repository that is not the listed one")
+			}
+			for _, n := range others {
+				st, err := be.MirrorSyncStatus(ctx, n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if st.Error != "" || !st.SyncedAt.IsZero() {
+					t.Errorf("the outcome landed on %q: %+v", n, st)
+				}
+			}
+		})
+	}
+}
+
+// newTestMirror creates the mirror name, with a remote the fake runGit of
+// the tests stands in for.
+func newTestMirror(t *testing.T, ctx context.Context, be *backend.Backend, cfg *config.Config, admin proto.User, name string) {
+	t.Helper()
+	if _, err := be.CreateRepository(ctx, name, admin, proto.RepositoryOptions{Mirror: true}); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, filepath.Join(cfg.DataPath, "repos", name+".git"), "config", "remote.origin.url", "ssh://upstream.example/"+name)
+}

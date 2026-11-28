@@ -26,12 +26,18 @@ type MirrorSync struct {
 // is its error, or nil for a sync that succeeded. It records it on r's row,
 // by ID, wherever r is now; a mirror deleted meanwhile is
 // proto.ErrRepoNotFound. After a sync that succeeded it also records when
-// the mirrored history last changed (see UpdatedAt): git fetch runs no
-// hooks.
+// the mirrored history last changed (see UpdatedAt), under the name r's row
+// has now: git fetch runs no hooks.
 func (d *Backend) RecordMirrorSync(ctx context.Context, r proto.Repository, syncErr error) error {
 	if syncErr == nil {
-		if err := d.populateLastModified(ctx, r.Name()); err != nil {
-			d.logger.Warn("failed to record the last change of a mirror", "repo", r.Name(), "err", err)
+		// The name r had when it was looked up may belong to another
+		// repository now: write under the name its ID has.
+		m, err := d.store.GetRepoByID(ctx, d.db, r.ID())
+		if err != nil {
+			return wrapRepoError(err)
+		}
+		if err := d.populateLastModified(ctx, m.Name); err != nil {
+			d.logger.Warn("failed to record the last change of a mirror", "repo", m.Name, "err", err)
 		}
 	}
 	msg := ""

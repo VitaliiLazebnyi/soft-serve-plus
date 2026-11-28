@@ -1247,6 +1247,47 @@ func TestImportAndMirrorSyncRecordLastModified(t *testing.T) {
 	}
 }
 
+// A sync records the last change under the name the mirror's row has when
+// it is recorded, not the name it had when the sync was looked up.
+func TestRecordMirrorSyncLastModifiedFollowsRename(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+
+	src := t.TempDir()
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "--bare", "--quiet", src).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	commitLongAgo(t, src)
+	imp := importSpec{name: "old", path: be.repoPath("old"), remote: src, logRemote: src}
+	if err := claimRepoPath(imp.path); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := be.importRepository(ctx, defaultAdmin(t, be), imp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := be.RenameRepository(ctx, "old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	// Another repository takes the old name, and has no history.
+	if _, err := be.CreateRepository(ctx, "old", defaultAdmin(t, be), proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(be.repoPath("new") + "/info/last-modified"); err != nil {
+		t.Fatal(err)
+	}
+	if err := be.RecordMirrorSync(ctx, listed, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(be.repoPath("new") + "/info/last-modified"); err != nil {
+		t.Errorf("the renamed mirror's last change was not recorded: %v", err)
+	}
+	if _, err := os.Stat(be.repoPath("old") + "/info/last-modified"); !os.IsNotExist(err) {
+		t.Errorf("the last change was recorded under the old name: %v", err)
+	}
+}
+
 // An empty import, or a sync of an empty mirror, has no commit to record:
 // it is not a failure to warn about.
 func TestEmptyImportRecordsNoLastModified(t *testing.T) {
