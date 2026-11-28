@@ -7,6 +7,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -80,6 +81,10 @@ type Backend struct {
 	validateGitRemote func(ctx context.Context, remote string, policy ssrf.GitRemotePolicy) (ssrf.ValidatedGitRemote, error)
 	// searchPointerBlobs scans a repository for LFS pointers.
 	searchPointerBlobs func(ctx context.Context, r *git.Repository, include, exclude []string, pointerChan chan<- lfs.PointerBlob, errChan chan<- error)
+	// accessTimeout bounds each access lookup (see accessLookup); zero
+	// means accessLookupTimeout. Tests of this package shorten it.
+	accessTimeout time.Duration
+
 	// importTimeout bounds a whole import: the clone, and the LFS fetch
 	// when asked for. The low-speed limits in ssrf.GitEnv catch a stalled
 	// http remote sooner; this catches one that trickles just fast enough,
@@ -179,4 +184,42 @@ func checkGitVersion(ctx context.Context, binVersion func(ctx context.Context) (
 		return fmt.Sprintf("git %s is older than %s, which imports and mirror syncs need to be safe", v, minImportGitVersion)
 	}
 	return ""
+}
+
+// accessLookupTimeout bounds the database lookups that decide whether a
+// request may be served: the repository and its collaborator row, the
+// settings that set the anonymous access, and the user behind a key or
+// token. A held row lock or a stuck database then refuses the client
+// instead of holding its connection, and one of the server's connection
+// slots, until the idle or the maximum timeout. It does not bound the git
+// service that follows a lookup: the lookups run under their own derived
+// context and the caller's is passed on untouched.
+//
+// On SQLite the busy timeout of the data source (5 s by default) ends a wait
+// for the write lock first, so the limit matters for Postgres, whose lock
+// waits have no limit of their own.
+const accessLookupTimeout = 10 * time.Second
+
+// ErrAccessTimeout is wrapped by the error of an access lookup that ran
+// out of accessLookupTimeout. The transports refuse the client with their
+// generic lookup-failure answer, so it does not tell whether the repository
+// exists, and the server log names the timeout.
+var ErrAccessTimeout = errors.New("access lookup timed out")
+
+// accessLookup returns a context for one access lookup under ctx, and a
+// function that releases it and maps the lookup's error: one caused by the
+// lookup's own deadline, not by ctx ending, wraps ErrAccessTimeout.
+func (d *Backend) accessLookup(ctx context.Context) (context.Context, func(error) error) {
+	limit := d.accessTimeout
+	if limit == 0 {
+		limit = accessLookupTimeout
+	}
+	lctx, cancel := context.WithTimeout(ctx, limit)
+	return lctx, func(err error) error {
+		defer cancel()
+		if err != nil && ctx.Err() == nil && errors.Is(lctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%w after %v: %w", ErrAccessTimeout, limit, err)
+		}
+		return err
+	}
 }
