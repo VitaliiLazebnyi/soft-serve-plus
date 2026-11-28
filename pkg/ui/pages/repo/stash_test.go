@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	gitm "github.com/aymanbagabas/git-module"
 	"github.com/charmbracelet/soft-serve/git"
+	"github.com/charmbracelet/soft-serve/pkg/ui/components/selector"
 	"github.com/charmbracelet/soft-serve/pkg/ui/uitest"
 )
 
@@ -78,8 +79,26 @@ func TestStashPatchWithoutSelection(t *testing.T) {
 	s.SetSize(80, 40)
 	s.Init()
 	s.Update(StashListMsg{})
-	updateRendered(s, StashPatchMsg{Diff: &git.Diff{}})
+	updateRendered(s, StashPatchMsg{Diff: &git.Diff{}, patch: s.patch})
 	if s.state != stashStatePatch {
 		t.Fatalf("state = %v, want the patch view", s.state)
+	}
+}
+
+// A patch whose message was already sent when the user went back must not
+// open the patch view again.
+func TestStashPatchAfterBackIsDropped(t *testing.T) {
+	t.Parallel()
+	s := NewStash(uitest.NewCommon(t, context.Background(), nil, nil))
+	s.SetSize(80, 40)
+	s.Init()
+	s.Update(StashListMsg{stashes: []*gitm.Stash{{Index: 0, Message: "WIP on main"}}})
+	items := s.list.Items()
+	s.Update(selector.SelectMsg{IdentifiableItem: items[0].(selector.IdentifiableItem)})
+	patch := s.patch
+	s.Update(GoBackMsg{})
+	updateRendered(s, StashPatchMsg{Diff: &git.Diff{}, patch: patch})
+	if s.state != stashStateList || s.currentPatch.Diff != nil {
+		t.Fatalf("state = %v after a patch that arrived after back, want the list", s.state)
 	}
 }
