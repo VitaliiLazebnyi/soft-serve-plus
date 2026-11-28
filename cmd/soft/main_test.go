@@ -8,11 +8,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"charm.land/log/v2"
+	"github.com/charmbracelet/soft-serve/pkg/config"
+	"github.com/charmbracelet/soft-serve/pkg/hooks"
+	"github.com/spf13/cobra"
 )
 
 func TestIsHookCommand(t *testing.T) {
@@ -171,5 +175,107 @@ func TestLoadServerConfig(t *testing.T) {
 	}
 	if _, _, _, err := loadServerConfig(); err == nil || !strings.Contains(err.Error(), "log.format") {
 		t.Errorf("loadServerConfig() = %v, want a log.format error", err)
+	}
+}
+
+// A hook command that fails tells the client only that the server failed,
+// not the error, which can quote server paths, and says nothing after a
+// custom hook's own exit status. Either way soft exits non-zero.
+func TestHookErrorsDoNotReachTheClient(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a custom hook is run with sh there")
+	}
+	old := log.Default()
+	t.Cleanup(func() { log.SetDefault(old) })
+	for _, tc := range []struct {
+		name, script string
+		want         string
+	}{
+		{"exit status", "#!/bin/sh\necho rejected >&2\nexit 1\n", "rejected\n"},
+		{"unrunnable", "not a program\n", errHookInternal.Error() + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath, logPath := setHookEnv(t)
+			server := config.DefaultConfig()
+			server.DataPath = dataPath
+			if err := server.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			if err := hooks.WriteConfig(server); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(hooks.ConfigEnv, hooks.ConfigPath(server))
+			if err := os.MkdirAll(filepath.Join(dataPath, "hooks"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dataPath, "hooks", "pre-receive"), []byte(tc.script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			rootCmd.SetOut(&out)
+			rootCmd.SetErr(&out)
+			rootCmd.SetIn(strings.NewReader("a b refs/heads/main\n"))
+			t.Cleanup(func() {
+				rootCmd.SetOut(nil)
+				rootCmd.SetErr(nil)
+				rootCmd.SetIn(nil)
+				rootCmd.SetArgs(nil)
+				rootCmd.SilenceErrors = false
+			})
+			if code := run(context.Background(), []string{"hook", "pre-receive"}); code == 0 {
+				t.Error("a failing hook exited 0, which would accept the push")
+			}
+			if out.String() != tc.want {
+				t.Errorf("the client saw %q, want %q", out.String(), tc.want)
+			}
+			if strings.Contains(out.String(), dataPath) {
+				t.Errorf("the client saw the data path: %q", out.String())
+			}
+			data, _ := os.ReadFile(logPath)
+			if !strings.Contains(string(data), "hook") {
+				t.Errorf("hook log %q has no entry", data)
+			}
+		})
+	}
+}
+
+// A panic in a hook command reaches the client as the generic line only, with
+// no stack or server path, and soft exits non-zero; the panic and its stack
+// go to the hook log.
+func TestHookPanicDoesNotReachTheClient(t *testing.T) {
+	old := log.Default()
+	t.Cleanup(func() { log.SetDefault(old) })
+	dataPath, logPath := setHookEnv(t)
+	server := config.DefaultConfig()
+	server.DataPath = dataPath
+	if err := server.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := hooks.WriteConfig(server); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(hooks.ConfigEnv, hooks.ConfigPath(server))
+
+	boom := &cobra.Command{Use: "boom", RunE: func(*cobra.Command, []string) error { panic("boom at " + dataPath) }}
+	hookCmd.AddCommand(boom)
+	var out bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&out)
+	t.Cleanup(func() {
+		hookCmd.RemoveCommand(boom)
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+		rootCmd.SilenceErrors = false
+	})
+	if code := run(context.Background(), []string{"hook", "boom"}); code == 0 {
+		t.Error("a hook that panicked exited 0")
+	}
+	if got, want := out.String(), errHookInternal.Error()+"\n"; got != want {
+		t.Errorf("the client saw %q, want %q", got, want)
+	}
+	data, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(data), "boom at") || !strings.Contains(string(data), "goroutine") {
+		t.Errorf("hook log lacks the panic and its stack: %q", data)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/db"
@@ -27,9 +28,20 @@ import (
 //
 // The push has happened, so a failure is logged rather than returned, and a
 // caller that has gone away does not stop it (see afterChangeContext).
+// Shutdown waits for the calls in flight (WaitForAfterPush); one that starts
+// after that wait is over does nothing but log, since the delivery queue and
+// the database are about to close.
 func (d *Backend) AfterPush(ctx context.Context, repo proto.Repository, user proto.User, refs []hooks.HookArg) {
 	if repo == nil || len(refs) == 0 {
 		return
+	}
+	if !d.afterPushes.begin() {
+		d.logger.Warn("push work skipped: server is shutting down", "repo", repo.Name(), "refs", len(refs))
+		return
+	}
+	defer d.afterPushes.end()
+	if d.afterPushStarted != nil {
+		d.afterPushStarted()
 	}
 	ctx, cancel := afterChangeContext(ctx)
 	defer cancel()
@@ -38,6 +50,80 @@ func (d *Backend) AfterPush(ctx context.Context, repo proto.Repository, user pro
 		d.logger.Error("error populating last-modified", "repo", repo.Name(), "err", err)
 	}
 	d.queuePushEvents(ctx, repo, user, refs)
+}
+
+// afterPushGate counts the AfterPush calls in flight and refuses new ones once
+// closed. Its zero value is open and ready to use.
+type afterPushGate struct {
+	mu     sync.Mutex
+	count  int
+	closed bool
+	// idle is closed when count returns to zero; it is set while count > 0.
+	idle chan struct{}
+}
+
+// begin reports whether a call may start, and counts it if so.
+func (g *afterPushGate) begin() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	if g.count == 0 {
+		g.idle = make(chan struct{})
+	}
+	g.count++
+	return true
+}
+
+// end uncounts a call begin allowed.
+func (g *afterPushGate) end() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.count--
+	if g.count == 0 {
+		close(g.idle)
+	}
+}
+
+// closeWhenIdle closes the gate at a moment when no call is in flight, and
+// returns nil. Calls may still begin while it waits. When ctx is done first
+// it closes the gate anyway and returns how many calls are left, with ctx's
+// error.
+func (g *afterPushGate) closeWhenIdle(ctx context.Context) (int, error) {
+	for {
+		g.mu.Lock()
+		if g.count == 0 {
+			g.closed = true
+			g.mu.Unlock()
+			return 0, nil
+		}
+		idle := g.idle
+		g.mu.Unlock()
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			g.mu.Lock()
+			g.closed = true
+			left := g.count
+			g.mu.Unlock()
+			return left, ctx.Err()
+		}
+	}
+}
+
+// WaitForAfterPush waits for the AfterPush calls in flight, which write
+// last-modified and queue the push's webhook events, and makes later calls
+// do nothing. Shutdown calls it after the servers have stopped, before it
+// closes the delivery queue and the caller closes the database. A handler
+// that a drain cut off can reach AfterPush after the drain, so calls that
+// begin during the wait are waited for too. It gives up when ctx is done and
+// logs a warning, since the calls left may then find the queue or the
+// database closed.
+func (d *Backend) WaitForAfterPush(ctx context.Context) {
+	if left, err := d.afterPushes.closeWhenIdle(ctx); err != nil {
+		d.logger.Warn("shutting down with push work still running", "pending", left, "err", err)
+	}
 }
 
 // pushSubscribers are the active webhooks of a repository that subscribe to
