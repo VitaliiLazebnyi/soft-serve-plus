@@ -86,6 +86,13 @@ var errNilDeps = errors.New("lfs transfer: nil database or store")
 // unlock) sent in a download session, which needs only read access.
 var errReadOnlySession = fmt.Errorf("%w: not allowed in a download session", transfer.ErrForbidden)
 
+// errMirrorReadOnly is returned for an upload, a verify or a lock create on a
+// mirror repository, in any session: a mirror holds what its remote holds, and
+// only the server's own sync stores LFS objects in it. Unlock and the lock
+// lists stay available, so a lock made before mirroring was turned on can still
+// be removed.
+var errMirrorReadOnly = fmt.Errorf("%w: %w", transfer.ErrForbidden, proto.ErrMirrorReadOnly)
+
 // Transfer serves a git-lfs-transfer session for repo, reading the client's
 // commands from in and answering on out, until the client quits or ctx is
 // done. op is the session's operation, lfs.OperationDownload or
@@ -180,7 +187,11 @@ func processCommands(p *transfer.Processor, op string, logger *log.Logger) (err 
 //
 // Each object costs a storage stat and database lookups, so a batch holds at
 // most lfs.MaxBatchObjects objects, as over HTTP.
-func (t *lfsTransfer) Batch(_ string, pointers []transfer.BatchItem, _ transfer.Args) ([]transfer.BatchItem, error) {
+func (t *lfsTransfer) Batch(op string, pointers []transfer.BatchItem, _ transfer.Args) ([]transfer.BatchItem, error) {
+	if op == lfs.OperationUpload && t.repo.IsMirror() {
+		return pointers, errMirrorReadOnly
+	}
+
 	if len(pointers) > lfs.MaxBatchObjects {
 		t.logger.Warn("too many objects in batch request", "objects", len(pointers))
 		return nil, fmt.Errorf("%w: too many objects in batch request: %d, the maximum is %d",
@@ -278,6 +289,14 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 		return errReadOnlySession
 	}
 
+	if t.repo.IsMirror() {
+		// Consume the object data as in a download session.
+		if r != nil {
+			_, _ = io.Copy(io.Discard, r)
+		}
+		return errMirrorReadOnly
+	}
+
 	if r == nil {
 		return fmt.Errorf("no reader: %w", transfer.ErrMissingData)
 	}
@@ -309,6 +328,9 @@ func (t *lfsTransfer) Verify(oid string, size int64, _ transfer.Args) (transfer.
 	p := transfer.Pointer{Oid: oid}
 	if !p.IsValid() {
 		return transfer.NewStatus(transfer.StatusBadRequest, "invalid OID format"), nil
+	}
+	if t.repo.IsMirror() {
+		return nil, errMirrorReadOnly
 	}
 
 	obj, err := t.store.GetLFSObjectByOid(t.ctx, t.dbx, t.repo.ID(), oid)
@@ -402,6 +424,9 @@ var (
 func (l *lfsLockBackend) Create(lockPath string, refname string) (transfer.Lock, error) {
 	if l.op == lfs.OperationDownload {
 		return nil, errReadOnlySession
+	}
+	if l.repo.IsMirror() {
+		return nil, errMirrorReadOnly
 	}
 
 	// Same rule as the HTTP locks API: a lock names one file in the working

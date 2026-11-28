@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"charm.land/log/v2"
+	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/db"
 	"github.com/charmbracelet/soft-serve/pkg/db/models"
 	"github.com/charmbracelet/soft-serve/pkg/lfs"
@@ -1774,5 +1775,213 @@ func TestLFSLocksNameOwnersWithoutLookups(t *testing.T) {
 	_ = repo
 	if n := cs.userLookups.Load(); n != 0 {
 		t.Errorf("owner lookups = %d, want 0", n)
+	}
+}
+
+// TestLFSMirrorRefusesWrites checks that a caller allowed to write gets a 403
+// LFS JSON error carrying ErrMirrorReadOnly from every route that adds to a
+// mirror's LFS storage (upload batch, upload, verify, lock create), while
+// reads, download batches, lock lists and unlock still work, and that
+// turning mirroring off lets uploads through again.
+func TestLFSMirrorRefusesWrites(t *testing.T) {
+	t.Parallel()
+	e := newLFSUploadEnv(t)
+	ctx, be := e.ctx, e.env.be
+	owner := proto.WithUserContext(ctx, mustUser(t, e))
+
+	// A lock made before the repository became a mirror.
+	lock, err := e.datastore.CreateLFSLockForUser(ctx, e.env.dbx, e.repo.ID(), mustUser(t, e).ID(), "a.bin", "refs/heads/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := git.Open(t.Context(), filepath.Join(e.env.cfg.DataPath, "repos", "repo.git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ConfigSet("remote.origin.url", "https://1.1.1.1/x.git"); err != nil {
+		t.Fatal(err)
+	}
+	if err := be.SetMirror(owner, "repo", true); err != nil {
+		t.Fatal(err)
+	}
+
+	const content = "mirror content"
+	oid := sha256Hex(content)
+	do := func(method, url, ct, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+		req.Header.Set("Accept", lfs.MediaType)
+		req.Header.Set("Content-Type", ct)
+		req.Header.Set("Authorization", "token "+e.token)
+		w := httptest.NewRecorder()
+		e.router.ServeHTTP(w, req)
+		return w
+	}
+	batch := func(op string) string {
+		return fmt.Sprintf(`{"operation":%q,"objects":[{"oid":%q,"size":%d}]}`, op, oid, len(content))
+	}
+	const base = "/repo.git/info/lfs/"
+
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"batch upload": do(http.MethodPost, base+"objects/batch", lfs.MediaType, batch(lfs.OperationUpload)),
+		"put":          do(http.MethodPut, base+"objects/basic/"+oid, "application/octet-stream", content),
+		"verify":       do(http.MethodPost, base+"objects/basic/verify", lfs.MediaType, fmt.Sprintf(`{"oid":%q,"size":%d}`, oid, len(content))),
+		"lock create":  do(http.MethodPost, base+"locks", lfs.MediaType, `{"path":"b.bin","ref":{"name":"refs/heads/main"}}`),
+	} {
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: status = %d, want 403: %s", name, w.Code, w.Body)
+			continue
+		}
+		var resp lfs.ErrorResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Message != proto.ErrMirrorReadOnly.Error() {
+			t.Errorf("%s: body = %q (%v), want the LFS error %q", name, w.Body, err, proto.ErrMirrorReadOnly)
+		}
+		if ct := w.Header().Get("Content-Type"); ct != lfs.MediaType {
+			t.Errorf("%s: Content-Type = %q, want %q", name, ct, lfs.MediaType)
+		}
+	}
+	if _, err := os.Stat(e.objectPath(oid)); !os.IsNotExist(err) {
+		t.Errorf("object stored on a mirror (stat err: %v)", err)
+	}
+	if _, err := e.datastore.GetLFSLockForPath(ctx, e.env.dbx, e.repo.ID(), "b.bin"); err == nil {
+		t.Error("lock created on a mirror")
+	}
+
+	// Reads and removing an existing lock stay available.
+	if w := do(http.MethodPost, base+"objects/batch", lfs.MediaType, batch(lfs.OperationDownload)); w.Code != http.StatusOK {
+		t.Errorf("batch download: status = %d, want 200: %s", w.Code, w.Body)
+	}
+	if w := do(http.MethodGet, base+"locks", lfs.MediaType, ""); w.Code != http.StatusOK {
+		t.Errorf("lock list: status = %d, want 200: %s", w.Code, w.Body)
+	}
+	if w := do(http.MethodPost, base+"locks/"+strconv.FormatInt(lock.ID, 10)+"/unlock", lfs.MediaType, `{}`); w.Code != http.StatusOK {
+		t.Errorf("unlock: status = %d, want 200: %s", w.Code, w.Body)
+	}
+
+	if err := be.SetMirror(owner, "repo", false); err != nil {
+		t.Fatal(err)
+	}
+	if w := e.upload(oid, int64(len(content)), strings.NewReader(content)); w.Code != http.StatusOK {
+		t.Errorf("upload after turning mirroring off: status = %d, want 200: %s", w.Code, w.Body)
+	}
+}
+
+// mustUser returns the owner of e's repository.
+func mustUser(t *testing.T, e *lfsUploadEnv) proto.User {
+	t.Helper()
+	u, err := e.env.be.User(e.ctx, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// TestLFSUploadOfStoredObjectChecksLengthFirst checks a PUT for an oid the
+// server already has. A chunked body is refused with 411 and a body of another
+// length than the stored object with 422, both without reading the body or
+// the stored file; a re-upload with the right length is stored like any other
+// body, which repairs a damaged file of the same size and records nothing twice.
+func TestLFSUploadOfStoredObjectChecksLengthFirst(t *testing.T) {
+	t.Parallel()
+	e := newLFSUploadEnv(t)
+	const content = "stored object"
+	oid := sha256Hex(content)
+	if w := e.upload(oid, int64(len(content)), strings.NewReader(content)); w.Code != http.StatusOK {
+		t.Fatalf("upload: got status %d: %s", w.Code, w.Body.String())
+	}
+
+	// Damage the file without changing its size.
+	damaged := strings.Repeat("x", len(content))
+	if err := os.WriteFile(e.objectPath(oid), []byte(damaged), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	put := func(body io.Reader, length int64) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(e.ctx, http.MethodPut,
+			"/repo.git/info/lfs/objects/basic/"+oid, body)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("Authorization", "token "+e.token)
+		req.ContentLength = length
+		if length < 0 {
+			req.TransferEncoding = []string{"chunked"}
+		}
+		w := httptest.NewRecorder()
+		e.router.ServeHTTP(w, req)
+		return w
+	}
+
+	for _, tc := range []struct {
+		name   string
+		length int64
+		want   int
+	}{
+		{"chunked", -1, http.StatusLengthRequired},
+		{"empty", 0, http.StatusUnprocessableEntity},
+		{"longer", int64(len(content)) + 1, http.StatusUnprocessableEntity},
+	} {
+		read := false
+		body := &hookReader{r: strings.NewReader(content), hook: func() { read = true }}
+		w := put(body, tc.length)
+		if w.Code != tc.want {
+			t.Errorf("%s: got status %d, want %d: %s", tc.name, w.Code, tc.want, w.Body.String())
+		}
+		if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, lfs.MediaType) {
+			t.Errorf("%s: Content-Type = %q, want an LFS JSON error", tc.name, ct)
+		}
+		if read {
+			t.Errorf("%s: the body was read", tc.name)
+		}
+	}
+
+	if got, err := os.ReadFile(e.objectPath(oid)); err != nil || string(got) != damaged {
+		t.Errorf("a refused request changed the stored file: %q (%v)", got, err)
+	}
+	if w := put(strings.NewReader(content), int64(len(content))); w.Code != http.StatusOK {
+		t.Errorf("re-upload: got status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	// The refused requests left the damaged file alone; the valid one
+	// repaired it.
+	got, err := os.ReadFile(e.objectPath(oid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != content {
+		t.Errorf("stored content %q, want the repaired %q", got, content)
+	}
+	e.assertNoTempFiles(t)
+}
+
+// TestAcceptsLFS checks which Accept headers count as accepting the LFS media
+// type: it must be listed itself, as one of several values or with
+// parameters, not merely start the header.
+func TestAcceptsLFS(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		accept []string
+		want   bool
+	}{
+		{[]string{lfs.MediaType}, true},
+		{[]string{"Application/Vnd.Git-LFS+JSON"}, true},
+		{[]string{lfs.MediaType + "; charset=utf-8"}, true},
+		{[]string{"application/json, " + lfs.MediaType}, true},
+		{[]string{"application/json", lfs.MediaType}, true},
+		{[]string{lfs.MediaType + ";q=0.5"}, true},
+		{[]string{lfs.MediaType + ", application/json"}, true},
+		{nil, false},
+		{[]string{""}, false},
+		{[]string{"application/json"}, false},
+		{[]string{lfs.MediaType + "x"}, false},
+		{[]string{"*/*"}, false},
+		{[]string{"application/*"}, false},
+		{[]string{lfs.MediaType + ";q=0"}, false},
+		{[]string{";;"}, false},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+		for _, a := range tc.accept {
+			req.Header.Add("Accept", a)
+		}
+		if got := acceptsLFS(req); got != tc.want {
+			t.Errorf("acceptsLFS(%q) = %v, want %v", tc.accept, got, tc.want)
+		}
 	}
 }

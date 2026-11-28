@@ -27,6 +27,9 @@ func (s *server) serviceLfsLocks(w http.ResponseWriter, r *http.Request, gr *git
 // serviceLfsLocksCreate creates a lock.
 // POST: /<repo>.git/info/lfs/locks
 func (s *server) serviceLfsLocksCreate(w http.ResponseWriter, r *http.Request, gr *gitRequest) {
+	if refuseLFSMirrorWrite(w, gr) {
+		return
+	}
 	if !lfsMediaTypes(w, r, gr.logger) {
 		return
 	}

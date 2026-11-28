@@ -3,6 +3,7 @@ package web
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -14,10 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/log/v2"
 	"github.com/charmbracelet/soft-serve/internal/testnet"
 
 	"github.com/charmbracelet/soft-serve/internal/testdial"
 	"github.com/charmbracelet/soft-serve/pkg/config"
+	"github.com/charmbracelet/soft-serve/pkg/gitserve"
+	"github.com/charmbracelet/soft-serve/pkg/lfs"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
 )
 
@@ -879,5 +883,41 @@ func TestClientPrefix(t *testing.T) {
 	}
 	if _, ok := l.acquire("[::1]:1000"); ok {
 		t.Fatal("a loopback request over the total was let through")
+	}
+}
+
+// A request over a limit on an LFS route gets the LFS JSON error, with
+// Retry-After and Connection: close kept; a git route gets plain text.
+func TestRequestLimitsOverLimitAnswer(t *testing.T) {
+	t.Parallel()
+	l := &requestLimits{max: 1}
+	release, ok := l.acquire("192.0.2.1:1000")
+	if !ok {
+		t.Fatal("no slot free")
+	}
+	t.Cleanup(release)
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("handler ran over the limit") })
+
+	for _, lfsRoute := range []bool{true, false} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/repo.git/info/lfs/objects/batch", nil)
+		req.RemoteAddr = "192.0.2.2:1000"
+		w := httptest.NewRecorder()
+		l.serve(w, req, lfsRoute, log.New(io.Discard), next)
+
+		if w.Code != http.StatusServiceUnavailable {
+			t.Errorf("lfs=%v: status = %d, want 503", lfsRoute, w.Code)
+		}
+		if w.Header().Get("Retry-After") != "1" || w.Header().Get("Connection") != "close" {
+			t.Errorf("lfs=%v: headers = %v, want Retry-After and Connection: close", lfsRoute, w.Header())
+		}
+		ct := w.Header().Get("Content-Type")
+		if lfsRoute {
+			var resp lfs.ErrorResponse
+			if ct != lfs.MediaType || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Message != gitserve.ErrMaxConnections.Error() {
+				t.Errorf("lfs: Content-Type %q, body %q, want an LFS JSON error", ct, w.Body)
+			}
+		} else if !strings.HasPrefix(ct, "text/plain") {
+			t.Errorf("git: Content-Type = %q, want text/plain", ct)
+		}
 	}
 }

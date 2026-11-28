@@ -8,9 +8,11 @@ import (
 	"sync"
 	"time"
 
+	"charm.land/log/v2"
 	"github.com/charmbracelet/soft-serve/internal/clientaddr"
 	"github.com/charmbracelet/soft-serve/pkg/config"
 	"github.com/charmbracelet/soft-serve/pkg/gitserve"
+	"github.com/charmbracelet/soft-serve/pkg/lfs"
 )
 
 // requestLimits bounds how many git and LFS requests the HTTP server serves
@@ -86,8 +88,9 @@ func (l *requestLimits) acquire(remoteAddr string) (release func(), ok bool) {
 
 // serve runs next within the limits. A request over a limit is turned away
 // with 503 Service Unavailable, as the git daemon turns away a connection
-// over its limit.
-func (l *requestLimits) serve(w http.ResponseWriter, r *http.Request, next http.Handler) {
+// over its limit. An LFS request (lfsJSON) gets the LFS JSON error, as every
+// other refusal on the LFS routes does; logger is the server's.
+func (l *requestLimits) serve(w http.ResponseWriter, r *http.Request, lfsJSON bool, logger *log.Logger, next http.Handler) {
 	release, ok := l.acquire(r.RemoteAddr)
 	if !ok {
 		w.Header().Set("Retry-After", "1")
@@ -96,6 +99,10 @@ func (l *requestLimits) serve(w http.ResponseWriter, r *http.Request, next http.
 			// request announced before it sends the reply, for up to
 			// the idle timeout.
 			w.Header().Set("Connection", "close")
+		}
+		if lfsJSON {
+			renderJSON(w, logger, http.StatusServiceUnavailable, lfs.ErrorResponse{Message: gitserve.ErrMaxConnections.Error()})
+			return
 		}
 		http.Error(w, gitserve.ErrMaxConnections.Error(), http.StatusServiceUnavailable)
 		return
