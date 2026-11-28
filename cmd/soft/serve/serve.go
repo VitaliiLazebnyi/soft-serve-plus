@@ -47,8 +47,10 @@ func NewCommand(load cmd.Loader) *cobra.Command {
 //
 // The signals are taken first, so none of them kills the process during the
 // start-up: a stop signal leaves between the steps, through the normal close
-// path, and a SIGHUP, which has no certificates to reload before the server
-// serves, is ignored.
+// path. A SIGHUP before NewServer is ignored: NewServer loads the
+// certificates afterwards, so there is nothing for it to reload. One after
+// NewServer is kept, and the reload happens once the server serves (see
+// waitForStop).
 func runServe(ctx context.Context, env *cmd.Env, syncHooks bool) error {
 	sigs := notifySignals()
 	defer sigs.stop()
@@ -63,14 +65,14 @@ func serveWithSignals(ctx context.Context, env *cmd.Env, syncHooks bool, sigs *s
 	if err := prepareDataPath(cfg, env.Logger); err != nil {
 		return err
 	}
-	if sigs.stopRequested(env.Logger) {
+	if sigs.stopRequested(env.Logger, true) {
 		return nil
 	}
 
 	if err := migrate.Migrate(ctx, env.DB, cfg, env.Logger); err != nil {
 		return fmt.Errorf("migration error: %w", err)
 	}
-	if sigs.stopRequested(env.Logger) {
+	if sigs.stopRequested(env.Logger, true) {
 		return nil
 	}
 	// Reconcile initial_admin_keys on every start, not only on the
@@ -79,7 +81,7 @@ func serveWithSignals(ctx context.Context, env *cmd.Env, syncHooks bool, sigs *s
 	if err := migrate.SyncAdminKeys(ctx, env.DB, cfg, env.Logger); err != nil {
 		return fmt.Errorf("sync initial admin keys: %w", err)
 	}
-	if sigs.stopRequested(env.Logger) {
+	if sigs.stopRequested(env.Logger, true) {
 		return nil
 	}
 
@@ -87,7 +89,7 @@ func serveWithSignals(ctx context.Context, env *cmd.Env, syncHooks bool, sigs *s
 	if err != nil {
 		return fmt.Errorf("start server: %w", err)
 	}
-	if sigs.stopRequested(env.Logger) {
+	if sigs.stopRequested(env.Logger, false) {
 		_ = s.Close()
 		return nil
 	}
@@ -97,7 +99,7 @@ func serveWithSignals(ctx context.Context, env *cmd.Env, syncHooks bool, sigs *s
 			_ = s.Close()
 			return fmt.Errorf("initialize hooks: %w", err)
 		}
-		if sigs.stopRequested(env.Logger) {
+		if sigs.stopRequested(env.Logger, false) {
 			_ = s.Close()
 			return nil
 		}
@@ -196,12 +198,17 @@ func (s *signals) stop() {
 }
 
 // stopRequested reports whether a stop signal has come, which it takes, and
-// logs. It also takes and drops the SIGHUPs that have come, which the server
-// that is not serving yet has nothing to reload for.
-func (s *signals) stopRequested(logger *log.Logger) bool {
+// logs. With dropHUP it also takes and drops the SIGHUPs that have come, which
+// is right only before NewServer, whose loading of the certificates comes
+// after them; later a SIGHUP stays, one slot, for waitForStop to reload on.
+func (s *signals) stopRequested(logger *log.Logger, dropHUP bool) bool {
 	for {
+		var hup chan os.Signal
+		if dropHUP {
+			hup = s.hup
+		}
 		select {
-		case <-s.hup:
+		case <-hup:
 			logger.Debug("ignoring SIGHUP: the server is starting")
 		case sig := <-s.term:
 			logger.Info("received signal while starting, stopping", "signal", sig)
