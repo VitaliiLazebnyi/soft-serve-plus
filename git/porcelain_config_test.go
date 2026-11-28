@@ -27,34 +27,55 @@ func setGitConfig(t *testing.T, kv ...string) {
 // Log reads one ID per line whatever the user's configuration prints for a
 // signed commit or how it recodes git's output.
 func TestLogUnderUserConfig(t *testing.T) {
-	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skip("ssh-keygen is not available to sign a commit")
-	}
 	repo, _ := setupTestRepo(t)
-	key := filepath.Join(t.TempDir(), "key")
-	if out, err := exec.CommandContext(t.Context(), "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
-		t.Skipf("ssh-keygen: %v\n%s", err, out)
-	}
-	if err := os.WriteFile(filepath.Join(repo.Path, "signed"), []byte("signed\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{
-		{"add", "signed"},
-		{"-c", "user.email=test@example.com", "-c", "user.name=Test", "-c", "gpg.format=ssh", "-c", "user.signingkey=" + key + ".pub", "commit", "-q", "-S", "-m", "signed"},
-	} {
+	// A commit with a signature header, made with plumbing; git checks it
+	// with gpg.program, which here is a script that accepts any signature,
+	// so the test needs no key and no signing tool. git prints the check
+	// before the commit when log.showSignature is on.
+	run := func(args ...string) string {
+		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", args...)
 		cmd.Dir = repo.Path
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Skipf("git %s: %v\n%s", args[0], err, out)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
 		}
+		return strings.TrimSpace(string(out))
 	}
+	obj := fmt.Sprintf("tree %s\nparent %s\nauthor T <t@example.com> 1700000000 +0000\n"+
+		"committer T <t@example.com> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nsigned\n",
+		run("rev-parse", "HEAD^{tree}"), run("rev-parse", "HEAD"))
+	cmd := exec.CommandContext(t.Context(), "git", "hash-object", "-t", "commit", "-w", "--stdin")
+	cmd.Dir = repo.Path
+	cmd.Stdin = strings.NewReader(obj)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run("update-ref", "HEAD", strings.TrimSpace(string(out)))
+
+	gpg := filepath.Join(t.TempDir(), "gpg")
+	script := "#!/bin/sh\necho 'gpg: Good signature from a test' >&2\n" +
+		"echo '[GNUPG:] GOODSIG 0123456789ABCDEF test'\n" +
+		"echo '[GNUPG:] VALIDSIG 0123456789ABCDEF 2020-01-01 1577836800 0 4 0 1 8 00 0123456789ABCDEF'\n"
+	if err := os.WriteFile(gpg, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The script's check must show up in git log's output, or the case
+	// below tests nothing.
+	setGitConfig(t, "log.showSignature", "true", "gpg.program", filepath.ToSlash(gpg))
+	if shown := run("log", "--pretty=%H", "-2"); !strings.Contains(shown, "Good signature") {
+		t.Fatalf("git log with log.showSignature did not print the signature check:\n%s", shown)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+
 	want, err := repo.Log("HEAD", LogOptions{})
 	if err != nil || len(want) != 2 {
 		t.Fatalf("Log = %v, %v; want the 2 commits", want, err)
 	}
 
 	for name, kv := range map[string][]string{
-		"log.showSignature":      {"log.showSignature", "true"},
+		"log.showSignature":      {"log.showSignature", "true", "gpg.program", filepath.ToSlash(gpg)},
 		"i18n.logOutputEncoding": {"i18n.logOutputEncoding", "UTF-16"},
 	} {
 		t.Run(name, func(t *testing.T) {
