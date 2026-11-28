@@ -15,12 +15,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-var goGetCounter = promauto.NewCounterVec(prometheus.CounterOpts{
+// The counter has no repository label: the name comes from the request and
+// the series would outlive a deleted repository, as item 97 removed for SSH.
+var goGetCounter = promauto.NewCounter(prometheus.CounterOpts{
 	Namespace: "soft_serve",
 	Subsystem: "http",
 	Name:      "go_get_total",
 	Help:      "The total number of go get requests",
-}, []string{"repo"})
+})
 
 var repoIndexHTMLTpl = template.Must(template.New("index").Parse(`<!DOCTYPE html>
 <html lang="en">
@@ -135,11 +137,7 @@ func (s *server) goGetHandler(w http.ResponseWriter, r *http.Request, logger *lo
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		buf.WriteTo(w) //nolint: errcheck
 
-		// Label with the repository's name, not the path walked to it:
-		// many spellings, such as "pub/.git/x", resolve to one
-		// repository, and each label value is a series kept until the
-		// server stops.
-		goGetCounter.WithLabelValues(name).Inc()
+		goGetCounter.Inc()
 		return
 	}
 
