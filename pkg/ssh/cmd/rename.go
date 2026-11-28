@@ -31,9 +31,9 @@ func (cmds *Commands) renameCommand() *cobra.Command {
 			// A server admin may rename a row with no repository
 			// directory, which only the name can reach.
 			if rr == nil {
-				return cmds.createFailed(ctx, "rename repository", be.RenameRepository(ctx, oldName, newName))
+				return cmds.createFailed(ctx, "rename repository", be.RenameRepository(ctx, proto.UserFromContext(ctx), oldName, newName))
 			}
-			return cmds.createFailed(ctx, "rename repository", be.RenameResolvedRepository(ctx, rr, newName))
+			return cmds.createFailed(ctx, "rename repository", be.RenameResolvedRepository(ctx, proto.UserFromContext(ctx), rr, newName))
 		}),
 	}
 

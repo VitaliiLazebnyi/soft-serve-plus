@@ -873,11 +873,11 @@ func TestAboutRepoReservedForAdmins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(be.RenameRepository(userCtx, "mine", AboutRepo), proto.ErrUnauthorized) {
-		t.Fatal("not true: errors.Is(be.RenameRepository(userCtx, \"mine\", AboutRepo), proto.ErrUnauthorized)")
+	if !errors.Is(be.RenameRepository(userCtx, proto.UserFromContext(userCtx), "mine", AboutRepo), proto.ErrUnauthorized) {
+		t.Fatal("not true: errors.Is(be.RenameRepository(userCtx, proto.UserFromContext(userCtx), \"mine\", AboutRepo), proto.ErrUnauthorized)")
 	}
-	if !errors.Is(be.RenameRepository(userCtx, "mine", ".Soft-Serve"), proto.ErrUnauthorized) {
-		t.Fatal("not true: errors.Is(be.RenameRepository(userCtx, \"mine\", \".Soft-Serve\"), proto.ErrUnauthorized)")
+	if !errors.Is(be.RenameRepository(userCtx, proto.UserFromContext(userCtx), "mine", ".Soft-Serve"), proto.ErrUnauthorized) {
+		t.Fatal("not true: errors.Is(be.RenameRepository(userCtx, proto.UserFromContext(userCtx), \"mine\", \".Soft-Serve\"), proto.ErrUnauthorized)")
 	}
 
 	_, err = be.Repository(ctx, AboutRepo)
@@ -906,7 +906,7 @@ func TestAboutRepoAllowedForAdmins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := be.DeleteRepository(adminCtx, AboutRepo); err != nil {
+	if err := be.DeleteRepository(adminCtx, proto.UserFromContext(adminCtx), AboutRepo); err != nil {
 		t.Fatal(err)
 	}
 
@@ -914,7 +914,7 @@ func TestAboutRepoAllowedForAdmins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := be.RenameRepository(adminCtx, "draft", AboutRepo); err != nil {
+	if err := be.RenameRepository(adminCtx, proto.UserFromContext(adminCtx), "draft", AboutRepo); err != nil {
 		t.Fatal(err)
 	}
 	_, err = be.Repository(ctx, AboutRepo)
@@ -977,7 +977,7 @@ func TestAboutRepoOwnedByAdmin(t *testing.T) {
 	if err := be.SetAdmin(ctx, "root", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.DeleteRepository(adminCtx, AboutRepo); err != nil {
+	if err := be.DeleteRepository(adminCtx, proto.UserFromContext(adminCtx), AboutRepo); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1086,7 +1086,7 @@ func TestFailedImportDeletesByIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		origID = orig.ID()
-		if err := be.DeleteRepository(other, "imported"); err != nil {
+		if err := be.DeleteRepository(other, proto.UserFromContext(other), "imported"); err != nil {
 			t.Fatal(err)
 		}
 		// What the import's LFS fetch had stored after the delete removed
@@ -1267,7 +1267,7 @@ func TestRecordMirrorSyncLastModifiedFollowsRename(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := be.RenameRepository(ctx, "old", "new"); err != nil {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "old", "new"); err != nil {
 		t.Fatal(err)
 	}
 	// Another repository takes the old name, and has no history.
@@ -1541,7 +1541,7 @@ func TestSetMirrorLocksCheckedRowPostgres(t *testing.T) {
 	<-checked
 
 	renamed := make(chan error, 1)
-	go func() { renamed <- e.be.RenameRepository(e.ctx, "repo", "moved") }()
+	go func() { renamed <- e.be.RenameRepository(e.ctx, proto.UserFromContext(e.ctx), "repo", "moved") }()
 	waitForLockWaiter(t, e, renamed, "RenameRepository")
 	close(release)
 
@@ -1616,7 +1616,7 @@ func TestRenameRepositoryRecheckWaitsForRowLockPostgres(t *testing.T) {
 		return err
 	}
 
-	if err := e.be.RenameRepository(e.ctx, "repo", "new"); err != nil {
+	if err := e.be.RenameRepository(e.ctx, proto.UserFromContext(e.ctx), "repo", "new"); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-committed; err != nil {
@@ -1651,8 +1651,8 @@ func TestRenameRepositoryCommitOutcomeUnknownLeavesDirectoryPostgres(t *testing.
 		return err
 	}
 
-	if e.be.RenameRepository(e.ctx, "repo", "new") == nil {
-		t.Fatal("not true: e.be.RenameRepository(e.ctx, \"repo\", \"new\") != nil")
+	if e.be.RenameRepository(e.ctx, proto.UserFromContext(e.ctx), "repo", "new") == nil {
+		t.Fatal("not true: e.be.RenameRepository(e.ctx, proto.UserFromContext(e.ctx), \"repo\", \"new\") != nil")
 	}
 	_, err := os.Stat(filepath.Join(e.be.repoPath("new"), "HEAD"))
 	if err != nil {
@@ -1708,7 +1708,7 @@ func TestDeleteRepositoryCaseVariantKeepsRepository(t *testing.T) {
 	}
 	ctx := asAdmin(t, be, backendTestContext(be, cfg))
 
-	if err := be.DeleteRepository(ctx, "SECRET"); !errors.Is(err, proto.ErrRepoNotFound) {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "SECRET"); !errors.Is(err, proto.ErrRepoNotFound) {
 		t.Errorf("DeleteRepository(SECRET) => %v, want ErrRepoNotFound", err)
 	}
 	assertSecretIntact(t, be)
@@ -1725,7 +1725,7 @@ func TestRenameRepositoryCaseVariantKeepsRepository(t *testing.T) {
 	}
 	ctx := asAdmin(t, be, backendTestContext(be, cfg))
 
-	if err := be.RenameRepository(ctx, "SECRET", "other"); !errors.Is(err, proto.ErrRepoNotFound) {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "SECRET", "other"); !errors.Is(err, proto.ErrRepoNotFound) {
 		t.Errorf("RenameRepository(SECRET) => %v, want ErrRepoNotFound", err)
 	}
 	assertSecretIntact(t, be)
@@ -1749,8 +1749,8 @@ func TestRenameRepositoryWithoutRowLeavesDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !errors.Is(be.RenameRepository(ctx, "orphan", "other"), proto.ErrRepoNotFound) {
-		t.Fatal("not true: errors.Is(be.RenameRepository(ctx, \"orphan\", \"other\"), proto.ErrRepoNotFound)")
+	if !errors.Is(be.RenameRepository(ctx, proto.UserFromContext(ctx), "orphan", "other"), proto.ErrRepoNotFound) {
+		t.Fatal("not true: errors.Is(be.RenameRepository(ctx, proto.UserFromContext(ctx), \"orphan\", \"other\"), proto.ErrRepoNotFound)")
 	}
 	_, err := os.Stat(orphan)
 	if err != nil {
@@ -1774,8 +1774,8 @@ func TestDeleteRepositoryLeavesOrphanDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !errors.Is(be.DeleteRepository(ctx, "orphan"), proto.ErrRepoNotFound) {
-		t.Fatal("not true: errors.Is(be.DeleteRepository(ctx, \"orphan\"), proto.ErrRepoNotFound)")
+	if !errors.Is(be.DeleteRepository(ctx, proto.UserFromContext(ctx), "orphan"), proto.ErrRepoNotFound) {
+		t.Fatal("not true: errors.Is(be.DeleteRepository(ctx, proto.UserFromContext(ctx), \"orphan\"), proto.ErrRepoNotFound)")
 	}
 	_, err := os.Stat(orphan)
 	if err != nil {
@@ -1806,7 +1806,7 @@ func TestDeleteRepositoryNormalizationVariantKeepsRepository(t *testing.T) {
 		t.Skip("filesystem keeps Unicode normalization forms apart")
 	}
 
-	if err := be.DeleteRepository(ctx, decomposed); !errors.Is(err, proto.ErrRepoNotFound) {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), decomposed); !errors.Is(err, proto.ErrRepoNotFound) {
 		t.Errorf("DeleteRepository(decomposed) => %v, want ErrRepoNotFound", err)
 	}
 	if _, err := be.Repository(ctx, precomposed); err != nil {
@@ -1833,7 +1833,7 @@ func TestDeleteRepositoryExactSpellingOfAnotherRepositoryKeepsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := be.DeleteRepository(ctx, "secret"); !errors.Is(err, proto.ErrRepoNotFound) {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "secret"); !errors.Is(err, proto.ErrRepoNotFound) {
 		t.Errorf("DeleteRepository(secret) => %v, want ErrRepoNotFound", err)
 	}
 	if _, err := be.Repository(ctx, "Secret"); err != nil {
@@ -1853,12 +1853,12 @@ func TestRemoveCollaboratorEventNamesStoredUsername(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.be.AddCollaborator(e.ctx, "repo", "bob", access.ReadWriteAccess); err != nil {
+	if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	id := e.seedHook(t, webhook.EventCollaborator)
 
-	if err := e.be.RemoveCollaborator(e.ctx, "repo", "BOB"); err != nil {
+	if err := e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "BOB"); err != nil {
 		t.Fatal(err)
 	}
 	e.awaitDeliveries(t, id, webhook.EventCollaborator)
@@ -1908,8 +1908,8 @@ func TestSetPrivateDBFailureKeepsVisibility(t *testing.T) {
 	e := newWebhookEnv(t)
 	refuseRepoUpdate(t, e, "private")
 
-	if e.be.SetPrivate(e.ctx, "repo", true) == nil {
-		t.Fatal("not true: e.be.SetPrivate(e.ctx, \"repo\", true) != nil")
+	if e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", true) == nil {
+		t.Fatal("not true: e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), \"repo\", true) != nil")
 	}
 	r, err := e.be.Repository(e.ctx, "repo")
 	if err != nil {
@@ -1954,7 +1954,7 @@ func TestDeleteRepositoryCommitFailureKeepsDirectory(t *testing.T) {
 		}
 	}
 
-	if err := be.DeleteRepository(ctx, "delrepo"); err == nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "delrepo"); err == nil {
 		t.Fatal("DeleteRepository succeeded although the commit was blocked")
 	}
 	if _, err := be.store.GetRepoByName(ctx, be.db, "delrepo"); err != nil {
@@ -1990,7 +1990,7 @@ func TestDeleteRepositoryDirectoryRemovalFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(objects, 0o755) }) //nolint:errcheck
 
-	if err := be.DeleteRepository(ctx, "delrepo"); err != nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "delrepo"); err != nil {
 		t.Fatalf("DeleteRepository => %v, want nil once the row is gone", err)
 	}
 	if _, err := be.store.GetRepoByName(ctx, be.db, "delrepo"); err == nil {
@@ -2017,7 +2017,7 @@ func TestDeleteRepositoryDirectoryRemovalFailure(t *testing.T) {
 	if err := os.Chmod(objects, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.DeleteRepository(ctx, "delrepo"); !errors.Is(err, proto.ErrRepoNotFound) {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "delrepo"); !errors.Is(err, proto.ErrRepoNotFound) {
 		t.Fatalf("second DeleteRepository => %v, want ErrRepoNotFound", err)
 	}
 	if _, err := os.Stat(rp); err != nil {
@@ -2067,7 +2067,7 @@ func swapFixture(t *testing.T) (be *Backend, ctx context.Context, orig proto.Rep
 	var replacementID int64
 	st := &swapAfterLookupStore{Store: be.store, name: "victim"}
 	st.swap = func() {
-		if err := be.RenameRepository(ctx, "victim", "moved"); err != nil {
+		if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "victim", "moved"); err != nil {
 			t.Fatal(err)
 		}
 		r, err := be.CreateRepository(ctx, "victim", admin, proto.RepositoryOptions{})
@@ -2087,7 +2087,7 @@ func TestDeleteRepositoryActsOnTheRepositoryItLookedUp(t *testing.T) {
 	t.Parallel()
 	be, ctx, orig, replacement := swapFixture(t)
 
-	err := be.DeleteRepository(ctx, "victim")
+	err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "victim")
 	if !errors.Is(err, proto.ErrRepoNotFound) {
 		t.Fatal("not true: errors.Is(err, proto.ErrRepoNotFound)")
 	}
@@ -2119,15 +2119,15 @@ func TestDeleteResolvedRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := be.RenameRepository(ctx, "repo", "moved"); err != nil {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "repo", "moved"); err != nil {
 		t.Fatal(err)
 	}
 	other, err := be.CreateRepository(ctx, "repo", admin, proto.RepositoryOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(be.DeleteResolvedRepository(ctx, r), proto.ErrRepoNotFound) {
-		t.Fatal("not true: errors.Is(be.DeleteResolvedRepository(ctx, r), proto.ErrRepoNotFound)")
+	if !errors.Is(be.DeleteResolvedRepository(ctx, proto.UserFromContext(ctx), r), proto.ErrRepoNotFound) {
+		t.Fatal("not true: errors.Is(be.DeleteResolvedRepository(ctx, proto.UserFromContext(ctx), r), proto.ErrRepoNotFound)")
 	}
 	cur, err := be.Repository(ctx, "repo")
 	if err != nil {
@@ -2137,7 +2137,7 @@ func TestDeleteResolvedRepository(t *testing.T) {
 		t.Fatalf("cur.ID() = %v, want %v", got, want)
 	}
 
-	if err := be.DeleteResolvedRepository(ctx, other); err != nil {
+	if err := be.DeleteResolvedRepository(ctx, proto.UserFromContext(ctx), other); err != nil {
 		t.Fatal(err)
 	}
 	_, err = be.Repository(ctx, "repo")
@@ -2191,7 +2191,7 @@ func TestDeleteRepositoryRemovesLFSDirectory(t *testing.T) {
 	be, cfg := newTestBackend(t)
 	dir, _ := lfsDeleteFixture(t, be)
 
-	if err := be.DeleteRepository(backendTestContext(be, cfg), "lfsrepo"); err != nil {
+	if err := be.DeleteRepository(backendTestContext(be, cfg), nil, "lfsrepo"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -2216,7 +2216,7 @@ func TestDeleteRepositoryFailureKeepsLFSObjects(t *testing.T) {
 	ctx := backendTestContext(be, cfg)
 
 	refuseTrigger(t, ctx, be.db, "block_repo_delete", "BEFORE", "DELETE", "repos")
-	if err := be.DeleteRepository(ctx, "lfsrepo"); err == nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "lfsrepo"); err == nil {
 		t.Fatal("DeleteRepository succeeded although the row delete was blocked")
 	}
 	if _, err := be.store.GetRepoByName(ctx, be.db, "lfsrepo"); err != nil {
@@ -2252,7 +2252,7 @@ func TestDeleteRepositoryLogsLFSRemovalFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(objects, 0o755) }) //nolint:errcheck
 
-	if err := be.DeleteRepository(backendTestContext(be, cfg), "lfsrepo"); err != nil {
+	if err := be.DeleteRepository(backendTestContext(be, cfg), nil, "lfsrepo"); err != nil {
 		t.Fatalf("DeleteRepository => %v, want nil once the row is gone", err)
 	}
 	if _, err := be.store.GetRepoByName(backendTestContext(be, cfg), be.db, "lfsrepo"); err == nil {
@@ -2304,7 +2304,7 @@ func TestDeleteRepositoryLookupErrorKeepsDirectory(t *testing.T) {
 	st := &failingLookupStore{Store: be.store, failAt: 2}
 	be.store = st
 
-	if err := be.DeleteRepository(ctx, "delrepo"); !errors.Is(err, errLookup) {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "delrepo"); !errors.Is(err, errLookup) {
 		t.Fatalf("DeleteRepository => %v, want the lookup error", err)
 	}
 	if n := st.calls.Load(); n != 2 {
@@ -2328,7 +2328,7 @@ func TestDeleteRepositoryCaseVariantKeepsDirectory(t *testing.T) {
 	rp := createDeleteFixture(t, be)
 	ctx := asAdmin(t, be, backendTestContext(be, be.cfg))
 
-	if err := be.DeleteRepository(ctx, "DelRepo"); !errors.Is(err, proto.ErrRepoNotFound) {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "DelRepo"); !errors.Is(err, proto.ErrRepoNotFound) {
 		t.Fatalf("DeleteRepository of a case variant => %v, want ErrRepoNotFound", err)
 	}
 	if _, err := os.Stat(filepath.Join(rp, "HEAD")); err != nil {
@@ -2351,7 +2351,7 @@ func TestDeleteRepositoryLeavesNestedOrphan(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"Org/orphan", "org/orphan"} {
-		if err := be.DeleteRepository(ctx, name); !errors.Is(err, proto.ErrRepoNotFound) {
+		if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), name); !errors.Is(err, proto.ErrRepoNotFound) {
 			t.Errorf("DeleteRepository(%s) => %v, want ErrRepoNotFound", name, err)
 		}
 		if _, err := os.Stat(rp); err != nil {
@@ -2389,10 +2389,10 @@ func TestRepositorySettingsWriteNoFiles(t *testing.T) {
 	if err := be.SetDescription(ctx, "described", "second words"); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.SetPrivate(ctx, "described", true); err != nil {
+	if err := be.SetPrivate(ctx, proto.UserFromContext(ctx), "described", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.SetPrivate(ctx, "described", false); err != nil {
+	if err := be.SetPrivate(ctx, proto.UserFromContext(ctx), "described", false); err != nil {
 		t.Fatal(err)
 	}
 	r, err := be.Repository(ctx, "described")
@@ -2463,13 +2463,13 @@ func TestDeleteRepositoryRemovesEmptyParents(t *testing.T) {
 	create("a/b/c")
 	create("a/d")
 
-	if err := be.DeleteRepository(ctx, "a/b/c"); err != nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "a/b/c"); err != nil {
 		t.Fatal(err)
 	}
 	assertGone(t, filepath.Join(root, "a", "b"))
 	assertDir(t, filepath.Join(root, "a"))
 
-	if err := be.DeleteRepository(ctx, "a/d"); err != nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "a/d"); err != nil {
 		t.Fatal(err)
 	}
 	assertGone(t, filepath.Join(root, "a"))
@@ -2477,7 +2477,7 @@ func TestDeleteRepositoryRemovesEmptyParents(t *testing.T) {
 
 	// A top-level repository has no group to remove.
 	create("top")
-	if err := be.DeleteRepository(ctx, "top"); err != nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "top"); err != nil {
 		t.Fatal(err)
 	}
 	assertDir(t, root)
@@ -2494,7 +2494,7 @@ func TestDeleteRepositoryKeepsNonEmptyParent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := be.DeleteRepository(ctx, "a/b"); err != nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "a/b"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(note); err != nil {
@@ -2520,7 +2520,7 @@ func TestDeleteRepositoryKeepsSymlinkedParent(t *testing.T) {
 	}
 	create("linked/b")
 
-	if err := be.DeleteRepository(ctx, "linked/b"); err != nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "linked/b"); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Lstat(filepath.Join(root, "linked")); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
@@ -2537,12 +2537,12 @@ func TestRenameRepositoryRemovesEmptyParents(t *testing.T) {
 	ctx := asAdmin(t, be, backendTestContext(be, be.cfg))
 	create("a/b/c")
 
-	if err := be.RenameRepository(ctx, "a/b/c", "a/b/d"); err != nil {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "a/b/c", "a/b/d"); err != nil {
 		t.Fatal(err)
 	}
 	assertDir(t, filepath.Join(root, "a", "b"))
 
-	if err := be.RenameRepository(ctx, "a/b/d", "e/f"); err != nil {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "a/b/d", "e/f"); err != nil {
 		t.Fatal(err)
 	}
 	assertGone(t, filepath.Join(root, "a"))
@@ -2552,7 +2552,7 @@ func TestRenameRepositoryRemovesEmptyParents(t *testing.T) {
 
 	// Renaming into a subgroup of the old group: the old group is not
 	// empty afterwards, so it stays.
-	if err := be.RenameRepository(ctx, "e/f", "e/g/h"); err != nil {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "e/f", "e/g/h"); err != nil {
 		t.Fatal(err)
 	}
 	assertDir(t, filepath.Join(root, "e", "g"))
@@ -2619,7 +2619,7 @@ func TestFailedRenameRemovesEmptyParents(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(group, 0o755) })
 
-	if err := be.RenameRepository(ctx, "p/a", "x/y/z"); !errors.Is(err, errRepoUpdate) {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "p/a", "x/y/z"); !errors.Is(err, errRepoUpdate) {
 		t.Fatalf("rename error = %v, want errRepoUpdate", err)
 	}
 	assertGone(t, filepath.Join(root, "x"))
@@ -2690,7 +2690,7 @@ func TestMaxReposPerUser(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := be.DeleteRepository(ctx, "a1"); err != nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "a1"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = be.CreateRepository(ctx, "a3", alice, proto.RepositoryOptions{})
@@ -2931,14 +2931,16 @@ func TestMissingRepositoryAccessors(t *testing.T) {
 		"SetHidden":      func() error { return be.SetHidden(ctx, "ghost", true) },
 		"SetMirror":      func() error { return be.SetMirror(ctx, "ghost", true) },
 		"SetDescription": func() error { return be.SetDescription(ctx, "ghost", "desc") },
-		"SetPrivate":     func() error { return be.SetPrivate(ctx, "ghost", true) },
+		"SetPrivate":     func() error { return be.SetPrivate(ctx, proto.UserFromContext(ctx), "ghost", true) },
 		"SetProjectName": func() error { return be.SetProjectName(ctx, "ghost", "name") },
 		"Collaborators": func() error {
 			_, err := be.Collaborators(ctx, "ghost")
 			return err
 		},
-		"AddCollaborator":    func() error { return be.AddCollaborator(ctx, "ghost", "admin", access.ReadOnlyAccess) },
-		"RemoveCollaborator": func() error { return be.RemoveCollaborator(ctx, "ghost", "admin") },
+		"AddCollaborator": func() error {
+			return be.AddCollaborator(ctx, proto.UserFromContext(ctx), "ghost", "admin", access.ReadOnlyAccess)
+		},
+		"RemoveCollaborator": func() error { return be.RemoveCollaborator(ctx, proto.UserFromContext(ctx), "ghost", "admin") },
 	}
 
 	for name, fn := range tests {
@@ -3335,7 +3337,7 @@ func raceRename(t *testing.T, e whEnv) (commit func()) {
 		}
 	}}
 	done := make(chan error, 1)
-	go func() { done <- e.be.RenameRepository(e.ctx, "repo", "moved") }()
+	go func() { done <- e.be.RenameRepository(e.ctx, proto.UserFromContext(e.ctx), "repo", "moved") }()
 	<-moved
 	return func() {
 		t.Helper()
@@ -3389,7 +3391,7 @@ func TestDeleteRepositoryRacingRenamePostgres(t *testing.T) {
 
 	commit := raceRename(t, e)
 	deleted := make(chan error, 1)
-	go func() { deleted <- e.be.DeleteRepository(e.ctx, "repo") }()
+	go func() { deleted <- e.be.DeleteRepository(e.ctx, proto.UserFromContext(e.ctx), "repo") }()
 	waitForLockWaiter(t, e, deleted, "DeleteRepository")
 	commit()
 
@@ -3421,7 +3423,7 @@ func TestDeleteRepositoryRacingRenamePostgres(t *testing.T) {
 func TestRepoSettersRacingRenamePostgres(t *testing.T) {
 	t.Parallel()
 	for name, set := range map[string]func(e whEnv) error{
-		"SetPrivate":     func(e whEnv) error { return e.be.SetPrivate(e.ctx, "repo", true) },
+		"SetPrivate":     func(e whEnv) error { return e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", true) },
 		"SetHidden":      func(e whEnv) error { return e.be.SetHidden(e.ctx, "repo", true) },
 		"SetDescription": func(e whEnv) error { return e.be.SetDescription(e.ctx, "repo", "d") },
 		"SetProjectName": func(e whEnv) error { return e.be.SetProjectName(e.ctx, "repo", "p") },
@@ -3486,7 +3488,7 @@ func TestRenameRepositoryClaimsNewPath(t *testing.T) {
 	be.store = renameHookStore{Store: be.store, onRename: func() {
 		claimErr = claimRepoPath(be.repoPath("c"))
 	}}
-	if err := be.RenameRepository(ctx, "a", "c"); err != nil {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "a", "c"); err != nil {
 		t.Fatal(err)
 	}
 	if !errors.Is(claimErr, proto.ErrRepoExist) {
@@ -3517,8 +3519,8 @@ func TestRenameRepositoryFailureReleasesClaim(t *testing.T) {
 
 	failed := errors.New("store failure")
 	be.store = failingRenameStore{Store: be.store, err: failed}
-	if !errors.Is(be.RenameRepository(ctx, "a", "c"), proto.ErrServerFault) {
-		t.Fatal("not true: errors.Is(be.RenameRepository(ctx, \"a\", \"c\"), proto.ErrServerFault)")
+	if !errors.Is(be.RenameRepository(ctx, proto.UserFromContext(ctx), "a", "c"), proto.ErrServerFault) {
+		t.Fatal("not true: errors.Is(be.RenameRepository(ctx, proto.UserFromContext(ctx), \"a\", \"c\"), proto.ErrServerFault)")
 	} // the cause is logged, not returned
 
 	_, err = os.Lstat(be.repoPath("c"))
@@ -3575,8 +3577,8 @@ func TestRenameRepositoryCommitFailureMovesDirectoryBack(t *testing.T) {
 	}
 	be.store = unpinnableRenameStore{Store: be.store}
 
-	if be.RenameRepository(ctx, "team/old", "other/new") == nil {
-		t.Fatal("not true: be.RenameRepository(ctx, \"team/old\", \"other/new\") != nil")
+	if be.RenameRepository(ctx, proto.UserFromContext(ctx), "team/old", "other/new") == nil {
+		t.Fatal("not true: be.RenameRepository(ctx, proto.UserFromContext(ctx), \"team/old\", \"other/new\") != nil")
 	}
 
 	r, err := be.Repository(ctx, "team/old")
@@ -3619,7 +3621,7 @@ func TestRenameRepositoryCommitOutcomeLostKeepsDirectoryWithRow(t *testing.T) {
 		return err
 	}
 
-	if err := be.RenameRepository(ctx, "old", "new"); err != nil {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "old", "new"); err != nil {
 		t.Fatal(err)
 	}
 	r, err := be.Repository(ctx, "new")
@@ -3668,8 +3670,8 @@ func TestRenameRepositoryCommitOutcomeUnknownLeavesDirectory(t *testing.T) {
 		return err
 	}
 
-	if be.RenameRepository(ctx, "old", "new") == nil {
-		t.Fatal("not true: be.RenameRepository(ctx, \"old\", \"new\") != nil")
+	if be.RenameRepository(ctx, proto.UserFromContext(ctx), "old", "new") == nil {
+		t.Fatal("not true: be.RenameRepository(ctx, proto.UserFromContext(ctx), \"old\", \"new\") != nil")
 	}
 	_, err = os.Stat(filepath.Join(be.repoPath("new"), "HEAD"))
 	if err != nil {
@@ -3703,8 +3705,8 @@ func TestRenameRepositoryFailureRenamedAgainLeavesDirectory(t *testing.T) {
 		return err
 	}
 
-	if be.RenameRepository(ctx, "old", "new") == nil {
-		t.Fatal("not true: be.RenameRepository(ctx, \"old\", \"new\") != nil")
+	if be.RenameRepository(ctx, proto.UserFromContext(ctx), "old", "new") == nil {
+		t.Fatal("not true: be.RenameRepository(ctx, proto.UserFromContext(ctx), \"old\", \"new\") != nil")
 	}
 	_, err = os.Stat(filepath.Join(be.repoPath("new"), "HEAD"))
 	if err != nil {
@@ -3752,7 +3754,7 @@ func TestRenameRepositoryRecheckSQLiteIgnoresWriteLock(t *testing.T) {
 		}
 		return err
 	}
-	renameErr := be.RenameRepository(ctx, "old", "new")
+	renameErr := be.RenameRepository(ctx, proto.UserFromContext(ctx), "old", "new")
 	if err := holder.Rollback(); err != nil {
 		t.Fatal(err)
 	}
@@ -3872,7 +3874,7 @@ func TestSetPrivateWebhookOnlyOnChange(t *testing.T) {
 		<-finished
 	}
 
-	if err := be.SetPrivate(ctx, "repo", false); err != nil {
+	if err := be.SetPrivate(ctx, proto.UserFromContext(ctx), "repo", false); err != nil {
 		t.Fatal(err)
 	}
 	idle()
@@ -3880,12 +3882,12 @@ func TestSetPrivateWebhookOnlyOnChange(t *testing.T) {
 		t.Fatalf("deliveries() = %v, want %v", got, 0)
 	}
 
-	if err := be.SetPrivate(ctx, "repo", true); err != nil {
+	if err := be.SetPrivate(ctx, proto.UserFromContext(ctx), "repo", true); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "first visibility delivery", func() bool { return deliveries() == 1 })
 
-	if err := be.SetPrivate(ctx, "repo", true); err != nil {
+	if err := be.SetPrivate(ctx, proto.UserFromContext(ctx), "repo", true); err != nil {
 		t.Fatal(err)
 	}
 	idle()
@@ -3893,7 +3895,7 @@ func TestSetPrivateWebhookOnlyOnChange(t *testing.T) {
 		t.Fatalf("deliveries() = %v, want %v", got, 1)
 	}
 
-	if err := be.SetPrivate(ctx, "repo", false); err != nil {
+	if err := be.SetPrivate(ctx, proto.UserFromContext(ctx), "repo", false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "second visibility delivery", func() bool { return deliveries() == 2 })
@@ -3920,7 +3922,7 @@ func (s *swapBeforeLookupStore) GetRepoByName(ctx context.Context, h db.Handler,
 // the new one.
 func swapRepo(t *testing.T, be *Backend, ctx context.Context, name, moved string) proto.Repository {
 	t.Helper()
-	if err := be.RenameRepository(ctx, name, moved); err != nil {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), name, moved); err != nil {
 		t.Fatal(err)
 	}
 	r, err := be.CreateRepository(ctx, name, defaultAdmin(t, be), proto.RepositoryOptions{})
@@ -3955,7 +3957,7 @@ func TestAddCollaboratorActsOnTheRepositoryItLookedUp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = be.AddCollaborator(ctx, "victim", "alice", access.ReadWriteAccess)
+	err = be.AddCollaborator(ctx, proto.UserFromContext(ctx), "victim", "alice", access.ReadWriteAccess)
 	if !errors.Is(err, proto.ErrRepoNotFound) {
 		t.Fatal("not true: errors.Is(err, proto.ErrRepoNotFound)")
 	}
@@ -3981,17 +3983,17 @@ func TestRemoveCollaboratorActsOnTheRepositoryItLookedUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := be.AddCollaborator(ctx, "victim", "alice", access.ReadWriteAccess); err != nil {
+	if err := be.AddCollaborator(ctx, proto.UserFromContext(ctx), "victim", "alice", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	be.store = &swapAfterLookupStore{Store: be.store, name: "victim", swap: func() {
 		swapRepo(t, be, ctx, "victim", "moved")
-		if err := be.AddCollaborator(ctx, "victim", "alice", access.ReadOnlyAccess); err != nil {
+		if err := be.AddCollaborator(ctx, proto.UserFromContext(ctx), "victim", "alice", access.ReadOnlyAccess); err != nil {
 			t.Fatal(err)
 		}
 	}}
 
-	err = be.RemoveCollaborator(ctx, "victim", "alice")
+	err = be.RemoveCollaborator(ctx, proto.UserFromContext(ctx), "victim", "alice")
 	if !errors.Is(err, proto.ErrRepoNotFound) {
 		t.Fatal("not true: errors.Is(err, proto.ErrRepoNotFound)")
 	}
@@ -4027,13 +4029,13 @@ func TestResolvedSetters(t *testing.T) {
 	if err := be.SetResolvedProjectName(ctx, r, "p"); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.SetResolvedPrivate(ctx, r, true); err != nil {
+	if err := be.SetResolvedPrivate(ctx, proto.UserFromContext(ctx), r, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.AddResolvedCollaborator(ctx, r, "alice", access.ReadOnlyAccess); err != nil {
+	if err := be.AddResolvedCollaborator(ctx, proto.UserFromContext(ctx), r, "alice", access.ReadOnlyAccess); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.RemoveResolvedCollaborator(ctx, r, "alice"); err != nil {
+	if err := be.RemoveResolvedCollaborator(ctx, proto.UserFromContext(ctx), r, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	cur, err := be.Repository(ctx, "repo")
@@ -4055,9 +4057,9 @@ func TestResolvedSetters(t *testing.T) {
 		"SetResolvedHidden":          be.SetResolvedHidden(ctx, r, false),
 		"SetResolvedDescription":     be.SetResolvedDescription(ctx, r, "x"),
 		"SetResolvedProjectName":     be.SetResolvedProjectName(ctx, r, "x"),
-		"SetResolvedPrivate":         be.SetResolvedPrivate(ctx, r, false),
-		"AddResolvedCollaborator":    be.AddResolvedCollaborator(ctx, r, "alice", access.ReadOnlyAccess),
-		"RemoveResolvedCollaborator": be.RemoveResolvedCollaborator(ctx, r, "alice"),
+		"SetResolvedPrivate":         be.SetResolvedPrivate(ctx, proto.UserFromContext(ctx), r, false),
+		"AddResolvedCollaborator":    be.AddResolvedCollaborator(ctx, proto.UserFromContext(ctx), r, "alice", access.ReadOnlyAccess),
+		"RemoveResolvedCollaborator": be.RemoveResolvedCollaborator(ctx, proto.UserFromContext(ctx), r, "alice"),
 	} {
 		if !errors.Is(err, proto.ErrRepoNotFound) {
 			t.Errorf("%s on a repository whose name another has taken => %v, want ErrRepoNotFound", name, err)
@@ -4114,7 +4116,7 @@ func TestRecordMirrorSyncByID(t *testing.T) {
 		t.Fatalf("st.Error = %v, want %v", got, "")
 	}
 
-	if err := be.DeleteRepository(ctx, "moved"); err != nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "moved"); err != nil {
 		t.Fatal(err)
 	}
 	if !errors.Is(be.RecordMirrorSync(ctx, m, nil), proto.ErrRepoNotFound) {
@@ -4134,7 +4136,7 @@ func TestChangeEventsNameTheChangedRepository(t *testing.T) {
 		e.be.store = &swapBeforeLookupStore{Store: e.be.store, name: "repo", swap: func() {
 			swapRepo(t, e.be, e.ctx, "repo", "moved")
 		}}
-		if err := e.be.SetPrivate(e.ctx, "repo", true); err != nil {
+		if err := e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", true); err != nil {
 			t.Fatal(err)
 		}
 		e.awaitDeliveries(t, id, webhook.EventRepositoryVisibilityChange)
@@ -4146,7 +4148,7 @@ func TestChangeEventsNameTheChangedRepository(t *testing.T) {
 		e.be.store = &swapBeforeLookupStore{Store: e.be.store, name: "renamed", swap: func() {
 			swapRepo(t, e.be, e.ctx, "renamed", "moved")
 		}}
-		if err := e.be.RenameRepository(e.ctx, "repo", "renamed"); err != nil {
+		if err := e.be.RenameRepository(e.ctx, proto.UserFromContext(e.ctx), "repo", "renamed"); err != nil {
 			t.Fatal(err)
 		}
 		// The first delivery is this rename's. Built from a second lookup,
@@ -4231,8 +4233,8 @@ func TestRenameOntoRowWithoutDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !errors.Is(be.RenameRepository(ctx, "a", "taken"), proto.ErrRepoExist) {
-		t.Fatal("not true: errors.Is(be.RenameRepository(ctx, \"a\", \"taken\"), proto.ErrRepoExist)")
+	if !errors.Is(be.RenameRepository(ctx, proto.UserFromContext(ctx), "a", "taken"), proto.ErrRepoExist) {
+		t.Fatal("not true: errors.Is(be.RenameRepository(ctx, proto.UserFromContext(ctx), \"a\", \"taken\"), proto.ErrRepoExist)")
 	}
 	r, err := be.Repository(ctx, "a")
 	if err != nil {
@@ -4295,7 +4297,8 @@ func TestRepositoryChangesHideServerFaults(t *testing.T) {
 	if got := err.Error(); got != "repo path segments cannot start with a hyphen" {
 		t.Fatalf("err.Error() = %v, want %v", got, "repo path segments cannot start with a hyphen")
 	}
-	if !errors.Is(be.RenameRepository(asAdmin(t, be, ctx), "missing", "other"), proto.ErrRepoNotFound) {
+	adminCtx := asAdmin(t, be, ctx)
+	if !errors.Is(be.RenameRepository(adminCtx, proto.UserFromContext(adminCtx), "missing", "other"), proto.ErrRepoNotFound) {
 		t.Fatal("not true: errors.Is(be.RenameRepository(asAdmin(t, be, ctx), \"missing\", \"other\"), proto.ErrRepoNotFound)")
 	}
 }
@@ -4447,7 +4450,7 @@ func TestRenameRepositorySendsRepositoryEvent(t *testing.T) {
 	e := newWebhookEnv(t)
 	id := e.seedHook(t, webhook.EventRepository)
 
-	if err := e.be.RenameRepository(e.ctx, "repo", "renamed"); err != nil {
+	if err := e.be.RenameRepository(e.ctx, proto.UserFromContext(e.ctx), "repo", "renamed"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -4481,7 +4484,7 @@ func TestRenameRepositoryKeepsChangeWhenEventFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := e.be.RenameRepository(e.ctx, "repo", "renamed"); err != nil {
+	if err := e.be.RenameRepository(e.ctx, proto.UserFromContext(e.ctx), "repo", "renamed"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = e.be.Repository(e.ctx, "renamed")
@@ -4505,7 +4508,7 @@ func TestSetPrivateKeepsChangeWhenEventFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := e.be.SetPrivate(e.ctx, "repo", true); err != nil {
+	if err := e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", true); err != nil {
 		t.Fatal(err)
 	}
 	repo, err := e.be.Repository(e.ctx, "repo")
@@ -4526,7 +4529,7 @@ func TestDeleteRepositorySendsRepositoryEvent(t *testing.T) {
 	e := newWebhookEnv(t)
 	e.seedHook(t, webhook.EventRepository)
 
-	if err := e.be.DeleteRepository(e.ctx, "repo"); err != nil {
+	if err := e.be.DeleteRepository(e.ctx, proto.UserFromContext(e.ctx), "repo"); err != nil {
 		t.Fatal(err)
 	}
 	_, err := e.be.Repository(e.ctx, "repo")
@@ -4552,7 +4555,7 @@ func TestDeleteRepositoryRemovesWebhookRows(t *testing.T) {
 		t.Fatalf("e.deliveredEvents(t, id) = %v, want %v", got, want)
 	}
 
-	if err := e.be.DeleteRepository(e.ctx, "repo"); err != nil {
+	if err := e.be.DeleteRepository(e.ctx, proto.UserFromContext(e.ctx), "repo"); err != nil {
 		t.Fatal(err)
 	}
 	e.be.WaitForDeliveries(e.ctx)
@@ -4583,7 +4586,7 @@ func TestRenameRepositoryKeepsChangeWhenEventBuildFails(t *testing.T) {
 	e := newWebhookEnv(t)
 	corruptOwner(t, e)
 
-	if err := e.be.RenameRepository(e.ctx, "repo", "renamed"); err != nil {
+	if err := e.be.RenameRepository(e.ctx, proto.UserFromContext(e.ctx), "repo", "renamed"); err != nil {
 		t.Fatal(err)
 	}
 	_, err := e.be.Repository(e.ctx, "renamed")
@@ -4602,7 +4605,7 @@ func TestDeleteRepositoryKeepsGoingWhenEventBuildFails(t *testing.T) {
 	e := newWebhookEnv(t)
 	corruptOwner(t, e)
 
-	if err := e.be.DeleteRepository(e.ctx, "repo"); err != nil {
+	if err := e.be.DeleteRepository(e.ctx, proto.UserFromContext(e.ctx), "repo"); err != nil {
 		t.Fatal(err)
 	}
 	_, err := e.be.Repository(e.ctx, "repo")
@@ -4628,8 +4631,8 @@ func TestSetPrivateReturnsEventBuildFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if e.be.SetPrivate(e.ctx, "repo", true) == nil {
-		t.Fatal("not true: e.be.SetPrivate(e.ctx, \"repo\", true) != nil")
+	if e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", true) == nil {
+		t.Fatal("not true: e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), \"repo\", true) != nil")
 	}
 }
 
@@ -4639,7 +4642,7 @@ func TestSetPrivateKeepsChangeWhenEventBuildFails(t *testing.T) {
 	e := newWebhookEnv(t)
 	corruptOwner(t, e)
 
-	if err := e.be.SetPrivate(e.ctx, "repo", true); err != nil {
+	if err := e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", true); err != nil {
 		t.Fatal(err)
 	}
 	repo, err := e.be.Repository(e.ctx, "repo")
@@ -4685,8 +4688,8 @@ func TestRefusedCreateAndRenameSendNoRepositoryEvent(t *testing.T) {
 	}(), proto.ErrUnauthorized) {
 		t.Fatal("not true: errors.Is(CreateRepository(aliceCtx, \"junk\", alice, …), proto.ErrUnauthorized)")
 	}
-	if !errors.Is(e.be.RenameRepository(aliceCtx, "mine", "renamed"), proto.ErrUnauthorized) {
-		t.Fatal("not true: errors.Is(e.be.RenameRepository(aliceCtx, \"mine\", \"renamed\"), proto.ErrUnauthorized)")
+	if !errors.Is(e.be.RenameRepository(aliceCtx, proto.UserFromContext(aliceCtx), "mine", "renamed"), proto.ErrUnauthorized) {
+		t.Fatal("not true: errors.Is(e.be.RenameRepository(aliceCtx, proto.UserFromContext(aliceCtx), \"mine\", \"renamed\"), proto.ErrUnauthorized)")
 	}
 	e.be.WaitForDeliveries(e.ctx)
 

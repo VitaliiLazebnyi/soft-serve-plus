@@ -111,9 +111,11 @@ func (d *Backend) BeginPush(ctx context.Context, repo proto.Repository) (func(),
 // one-second resolution of repos.updated_at could not tell a change from
 // the creation.
 //
+// actor is the user whose push created it, the sender of the delete event.
+//
 // Once the row is gone, a directory the delete could not remove is tried
 // again for a few seconds (see removePushCreatedDir).
-func (d *Backend) RemovePushCreatedRepository(ctx context.Context, created proto.Repository) (bool, error) {
+func (d *Backend) RemovePushCreatedRepository(ctx context.Context, actor proto.User, created proto.Repository) (bool, error) {
 	name := proto.SanitizeRepo(created.Name())
 	g := d.pushGates.acquire(name)
 	defer d.pushGates.release(name, g)
@@ -143,7 +145,7 @@ func (d *Backend) RemovePushCreatedRepository(ctx context.Context, created proto
 	// The rest is checked in the transaction that deletes the row, so a
 	// setting, collaborator or webhook added meanwhile, or another
 	// repository now under the name, is seen.
-	err := d.deleteRepository(ctx, name, 0, func(tx *db.Tx, m models.Repo) (bool, error) {
+	err := d.deleteRepository(ctx, actor, name, 0, func(tx *db.Tx, m models.Repo) (bool, error) {
 		return d.pushCreatedRepositoryUsed(ctx, tx, m, created)
 	})
 	switch {

@@ -519,7 +519,7 @@ func createByPush(r *gitRequest) (proto.Repository, error) {
 // the client goes away while the hooks run; such a repository is kept, with
 // its HEAD on a pushed branch.
 func removePushCreated(ctx context.Context, r *gitRequest, created proto.Repository) {
-	removed, err := r.be.RemovePushCreatedRepository(ctx, created)
+	removed, err := r.be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), created)
 	switch {
 	case errors.Is(err, proto.ErrRepoNotFound):
 		// Deleted, or renamed, meanwhile.

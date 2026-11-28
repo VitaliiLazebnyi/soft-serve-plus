@@ -1275,27 +1275,26 @@ func TestSyncMirrorWorkerListedRepository(t *testing.T) {
 		change func(t *testing.T, ctx context.Context, be *backend.Backend, cfg *config.Config, admin proto.User) []string
 	}{
 		{"renamed", func(t *testing.T, ctx context.Context, be *backend.Backend, _ *config.Config, admin proto.User) []string {
-			if err := be.RenameRepository(proto.WithUserContext(ctx, admin), "a", "b"); err != nil {
+			if err := be.RenameRepository(ctx, admin, "a", "b"); err != nil {
 				t.Fatal(err)
 			}
 			return []string{"b"}
 		}},
 		{"renamed and a new mirror under the old name", func(t *testing.T, ctx context.Context, be *backend.Backend, cfg *config.Config, admin proto.User) []string {
-			uctx := proto.WithUserContext(ctx, admin)
-			if err := be.RenameRepository(uctx, "a", "b"); err != nil {
+			if err := be.RenameRepository(ctx, admin, "a", "b"); err != nil {
 				t.Fatal(err)
 			}
 			newTestMirror(t, ctx, be, cfg, admin, "a")
 			return []string{"a", "b"}
 		}},
 		{"deleted", func(t *testing.T, ctx context.Context, be *backend.Backend, _ *config.Config, admin proto.User) []string {
-			if err := be.DeleteRepository(proto.WithUserContext(ctx, admin), "a"); err != nil {
+			if err := be.DeleteRepository(ctx, admin, "a"); err != nil {
 				t.Fatal(err)
 			}
 			return nil
 		}},
 		{"deleted and created again", func(t *testing.T, ctx context.Context, be *backend.Backend, cfg *config.Config, admin proto.User) []string {
-			if err := be.DeleteRepository(proto.WithUserContext(ctx, admin), "a"); err != nil {
+			if err := be.DeleteRepository(ctx, admin, "a"); err != nil {
 				t.Fatal(err)
 			}
 			newTestMirror(t, ctx, be, cfg, admin, "a")

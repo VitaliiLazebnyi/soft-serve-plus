@@ -77,7 +77,7 @@ var repoProperties = []repoProperty{
 		need:  access.AdminAccess,
 		get:   func(r proto.Repository) string { return strconv.FormatBool(r.IsPrivate()) },
 		setBool: func(ctx context.Context, be *backend.Backend, r proto.Repository, v bool) error {
-			return be.SetResolvedPrivate(ctx, r, v)
+			return be.SetResolvedPrivate(ctx, proto.UserFromContext(ctx), r, v)
 		},
 	},
 	{

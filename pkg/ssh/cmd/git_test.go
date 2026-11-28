@@ -451,7 +451,7 @@ func TestSSHPushHoldsOffPushCreatedRemoval(t *testing.T) {
 	}
 	go io.Copy(io.Discard, stdout) //nolint: errcheck
 
-	removed, err := be.RemovePushCreatedRepository(ctx, repo)
+	removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestSSHPushHoldsOffPushCreatedRemoval(t *testing.T) {
 	}
 	<-errc //nolint:errcheck // only that the command returned matters here
 
-	removed, err = be.RemovePushCreatedRepository(ctx, repo)
+	removed, err = be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +514,7 @@ func TestSSHLFSUploadHoldsOffPushCreatedRemoval(t *testing.T) {
 	}
 	go io.Copy(io.Discard, stdout) //nolint: errcheck
 
-	removed, err := be.RemovePushCreatedRepository(ctx, repo)
+	removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +527,7 @@ func TestSSHLFSUploadHoldsOffPushCreatedRemoval(t *testing.T) {
 	}
 	<-errc //nolint:errcheck // only that the command returned matters here
 
-	removed, err = be.RemovePushCreatedRepository(ctx, repo)
+	removed, err = be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -554,7 +554,7 @@ func TestSSHPushAfterPushCreatedRemovalCreates(t *testing.T) {
 	cmds := cmdsOf(ctx)
 	cmds.beforeBeginPush = func() {
 		cmds.beforeBeginPush = nil
-		removed, err := be.RemovePushCreatedRepository(ctx, repo)
+		removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), repo)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -698,7 +698,7 @@ func TestSSHPushToCreateDoesNotWriteReplacedRepository(t *testing.T) {
 	cmds := cmdsOf(ctx)
 	cmds.beforeBeginPush = func() {
 		cmds.beforeBeginPush = nil
-		if err := be.DeleteRepository(ctx, "fresh"); err != nil {
+		if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "fresh"); err != nil {
 			t.Fatal(err)
 		}
 		var err error
