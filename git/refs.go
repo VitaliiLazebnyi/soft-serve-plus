@@ -42,8 +42,11 @@ func (r *Repository) StashList() ([]*git.Stash, error) {
 // It runs git tag itself rather than git-module's Tags, which first runs
 // `git version` without a context, to choose a sort git has had since 2.5,
 // and keeps a failure of it for the life of the process.
+//
+// The output is read as one name per line, so columns, which column.ui or
+// column.tag can turn on, are turned off.
 func (r *Repository) Tags() ([]string, error) {
-	out, err := NewCommand(r.ctx, "tag", "--list", "--sort=-creatordate").RunInDir(r.Path)
+	out, err := NewCommand(r.ctx, "tag", "--list", "--no-column", "--sort=-creatordate").RunInDir(r.Path)
 	if err != nil {
 		return nil, err
 	}
