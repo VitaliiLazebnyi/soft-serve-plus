@@ -195,6 +195,11 @@ func (s *Stash) Update(msg tea.Msg) tea.Cmd {
 		if !s.loaded || s.listPending {
 			s.list.Select(0)
 			cmds = append(cmds, s.Init())
+		} else {
+			// A patch still loading carries the previous generation and
+			// is dropped by the page: stop it, as a reload would.
+			s.patchLoad.Stop()
+			s.patch++
 		}
 	case tea.WindowSizeMsg:
 		// The patch is wrapped to the width, so only a width change needs
