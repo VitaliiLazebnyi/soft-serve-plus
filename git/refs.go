@@ -77,7 +77,7 @@ func (r *Repository) RevListCount(maxCount int, revs ...string) (int64, error) {
 func (r *Repository) DeleteBranch(branch string) error {
 	return r.gm.DeleteBranch(branch, git.DeleteBranchOptions{
 		Force:          true,
-		CommandOptions: git.CommandOptions{Context: context.WithoutCancel(r.ctx)},
+		CommandOptions: r.writeOptions(context.WithoutCancel(r.ctx)),
 	})
 }
 
@@ -85,7 +85,7 @@ func (r *Repository) DeleteBranch(branch string) error {
 // DeleteBranch, it finishes once started, whatever happens to r's context.
 func (r *Repository) DeleteTag(tag string) error {
 	return r.gm.DeleteTag(tag, git.DeleteTagOptions{
-		CommandOptions: git.CommandOptions{Context: context.WithoutCancel(r.ctx)},
+		CommandOptions: r.writeOptions(context.WithoutCancel(r.ctx)),
 	})
 }
 

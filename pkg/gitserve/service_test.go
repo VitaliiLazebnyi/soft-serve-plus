@@ -1324,3 +1324,60 @@ func TestGitServiceRearmsStdinDeadline(t *testing.T) {
 		t.Error("the handler returned while the client's input was still being read")
 	}
 }
+
+// receive-pack runs the repository's own hooks, which record what a push
+// updated, whatever core.hooksPath the server user's configuration sets,
+// whether it names a directory without hooks or one whose hooks refuse.
+func TestReceivePackRunsRepositoryHooks(t *testing.T) {
+	// Not parallel: the operator's configuration is the process environment.
+	foreign := map[string]string{
+		"no hooks":  "",
+		"rejecting": "#!/bin/sh\nexit 1\n",
+	}
+	for name, script := range foreign {
+		t.Run(name, func(t *testing.T) {
+			other := t.TempDir()
+			if script != "" {
+				for _, hook := range []string{"pre-receive", "reference-transaction"} {
+					if err := os.WriteFile(filepath.Join(other, hook), []byte(script), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			dir := initBare(t)
+			marker := filepath.Join(t.TempDir(), "post-receive-ran")
+			hook := "#!/bin/sh\ntouch '" + filepath.ToSlash(marker) + "'\n"
+			if err := os.WriteFile(filepath.Join(dir, "hooks", "post-receive"), []byte(hook), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			pack, commit := packWithBlob(t, 1024)
+			var in bytes.Buffer
+			line := fmt.Sprintf("%s %s refs/heads/main\x00report-status\n", strings.Repeat("0", 40), commit)
+			fmt.Fprintf(&in, "%04x%s0000", len(line)+4, line)
+			in.Write(pack)
+			var out, stderr bytes.Buffer
+			ctx, cancel := context.WithTimeout(t.Context(), testTimeout)
+			defer cancel()
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+			t.Setenv("GIT_CONFIG_VALUE_0", other)
+			err := ReceivePackService.Handler(ctx, ServiceCommand{
+				Stdin:  &in,
+				Stdout: &out,
+				Stderr: &stderr,
+				Dir:    dir,
+				Env:    []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull},
+			})
+			if err != nil {
+				t.Fatalf("receive-pack: %v\n%s", err, stderr.String())
+			}
+			if !strings.Contains(out.String(), "ok refs/heads/main") {
+				t.Fatalf("push not accepted: %q\n%s", out.String(), stderr.String())
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("the repository's post-receive did not run: %v", err)
+			}
+		})
+	}
+}

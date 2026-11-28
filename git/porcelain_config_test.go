@@ -187,3 +187,54 @@ func TestBlameFileRevisionIsNotAnOption(t *testing.T) {
 		t.Fatalf("BlameFile(--incremental) = %v; want ErrRevisionNotExist", err)
 	}
 }
+
+// rejectingHooks returns a hooks directory whose reference-transaction hook
+// aborts every ref update, and makes it the core.hooksPath of every git
+// process the test starts afterwards, as an operator's global configuration
+// would. The calling test must not be parallel.
+func rejectingHooks(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "reference-transaction"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setGitConfig(t, "core.hooksPath", dir)
+}
+
+// The commands that update a ref run the repository's own hooks, not the
+// operator's core.hooksPath, so a hook there cannot abort them.
+func TestRefWritesIgnoreOperatorHooks(t *testing.T) {
+	repo, _ := setupTestRepo(t)
+	runDatedGit(t, repo.Path, "2020-01-02T00:00:00Z", "branch", "doomed")
+	runDatedGit(t, repo.Path, "2020-01-02T00:00:00Z", "tag", "doomed")
+	bare := filepath.Join(t.TempDir(), "bare.git")
+	if out, err := exec.CommandContext(t.Context(), "git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	bareRepo, err := Open(t.Context(), bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejectingHooks(t)
+
+	t.Run("Init", func(t *testing.T) {
+		if _, err := Init(t.Context(), filepath.Join(t.TempDir(), "new"), true); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("SymbolicRef", func(t *testing.T) {
+		if _, err := bareRepo.SymbolicRef(HEAD, RefsHeads+"other"); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("DeleteBranch", func(t *testing.T) {
+		if err := repo.DeleteBranch("doomed"); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("DeleteTag", func(t *testing.T) {
+		if err := repo.DeleteTag("doomed"); err != nil {
+			t.Error(err)
+		}
+	})
+}
