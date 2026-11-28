@@ -31,7 +31,7 @@ func TestOpenUnknownDriver(t *testing.T) {
 }
 
 // waitingForWriter reports whether a goroutine waits for another write
-// transaction: for its turn in DB.transaction, or for SQLite's write lock in
+// transaction: for its turn in DB.takeWriteTurn, or for SQLite's write lock in
 // SQLite's busy handler.
 func waitingForWriter() bool {
 	buf := make([]byte, 1<<20)
@@ -45,7 +45,8 @@ func waitingForWriter() bool {
 	}
 	for _, g := range strings.Split(string(buf), "\n\n") {
 		header, frames, _ := strings.Cut(g, "\n")
-		if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/charmbracelet/soft-serve/pkg/db.(*DB).transaction(") {
+		if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/charmbracelet/soft-serve/pkg/db.(*DB).takeWriteTurn(") &&
+			strings.Contains(frames, "github.com/charmbracelet/soft-serve/pkg/db.(*DB).transaction(") {
 			return true
 		}
 		if strings.Contains(frames, "modernc.org/sqlite/lib._sqliteDefaultBusyCallback(") {
