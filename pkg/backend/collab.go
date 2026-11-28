@@ -13,8 +13,10 @@ import (
 	"github.com/charmbracelet/soft-serve/pkg/webhook"
 )
 
-// AddCollaborator adds a collaborator to a repository.
-func (d *Backend) AddCollaborator(ctx context.Context, repo string, username string, level access.Level) error {
+// AddCollaborator adds a collaborator to a repository. actor is the user
+// who adds it, the sender of the webhook event; nil is no user. ctx carries
+// only the session's public key, which IsServerAdmin honours.
+func (d *Backend) AddCollaborator(ctx context.Context, actor proto.User, repo string, username string, level access.Level) error {
 	username = strings.ToLower(username)
 	if err := proto.ValidateUsername(username); err != nil {
 		return err
@@ -24,23 +26,23 @@ func (d *Backend) AddCollaborator(ctx context.Context, repo string, username str
 	if err != nil {
 		return err
 	}
-	return d.addCollaborator(ctx, r, username, level)
+	return d.addCollaborator(ctx, actor, r, username, level)
 }
 
 // AddResolvedCollaborator is AddCollaborator for r, a repository the caller
 // looked up and authorized before: see lockResolved.
-func (d *Backend) AddResolvedCollaborator(ctx context.Context, r proto.Repository, username string, level access.Level) error {
+func (d *Backend) AddResolvedCollaborator(ctx context.Context, actor proto.User, r proto.Repository, username string, level access.Level) error {
 	username = strings.ToLower(username)
 	if err := proto.ValidateUsername(username); err != nil {
 		return err
 	}
-	return d.addCollaborator(ctx, r, username, level)
+	return d.addCollaborator(ctx, actor, r, username, level)
 }
 
 // addCollaborator adds username, valid and lowercase, as a collaborator of
 // r, and announces it. The row is added only while r still has its name:
 // the event names r, so the row must be r's.
-func (d *Backend) addCollaborator(ctx context.Context, r proto.Repository, username string, level access.Level) error {
+func (d *Backend) addCollaborator(ctx context.Context, actor proto.User, r proto.Repository, username string, level access.Level) error {
 	repo := r.Name()
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		if _, err := d.lockResolved(ctx, tx, repo, r.ID()); err != nil {
@@ -67,7 +69,7 @@ func (d *Backend) addCollaborator(ctx context.Context, r proto.Repository, usern
 	// The collaborator is committed, so an event problem is logged, not returned.
 	ctx, cancel := afterChangeContext(ctx)
 	defer cancel()
-	wh, err := d.webhooks.NewCollaboratorEvent(ctx, proto.UserFromContext(ctx), r, username, webhook.CollaboratorEventAdded)
+	wh, err := d.webhooks.NewCollaboratorEvent(ctx, actor, r, username, webhook.CollaboratorEventAdded)
 	if err != nil {
 		d.logger.Error("collaborator added but webhook event skipped", "repo", repo, "user", username, "err", err)
 		return nil
@@ -170,8 +172,10 @@ func (d *Backend) IsCollaborator(ctx context.Context, r proto.Repository, user p
 	return m.AccessLevel, m.ID > 0, nil
 }
 
-// RemoveCollaborator removes a collaborator from a repository.
-func (d *Backend) RemoveCollaborator(ctx context.Context, repo string, username string) error {
+// RemoveCollaborator removes a collaborator from a repository. actor is
+// the user who removes it, the sender of the webhook event; nil is no user.
+// ctx carries only the session's public key, which IsServerAdmin honours.
+func (d *Backend) RemoveCollaborator(ctx context.Context, actor proto.User, repo string, username string) error {
 	username = strings.ToLower(username)
 	if err := proto.ValidateUsername(username); err != nil {
 		return err
@@ -181,30 +185,30 @@ func (d *Backend) RemoveCollaborator(ctx context.Context, repo string, username 
 	if err != nil {
 		return err
 	}
-	return d.removeCollaborator(ctx, r, username)
+	return d.removeCollaborator(ctx, actor, r, username)
 }
 
 // RemoveResolvedCollaborator is RemoveCollaborator for r, a repository the
 // caller looked up and authorized before: see lockResolved.
-func (d *Backend) RemoveResolvedCollaborator(ctx context.Context, r proto.Repository, username string) error {
+func (d *Backend) RemoveResolvedCollaborator(ctx context.Context, actor proto.User, r proto.Repository, username string) error {
 	username = strings.ToLower(username)
 	if err := proto.ValidateUsername(username); err != nil {
 		return err
 	}
-	return d.removeCollaborator(ctx, r, username)
+	return d.removeCollaborator(ctx, actor, r, username)
 }
 
 // removeCollaborator removes username, valid and lowercase, as a
 // collaborator of r, and announces it. The row is removed only while r
 // still has its name.
-func (d *Backend) removeCollaborator(ctx context.Context, r proto.Repository, username string) error {
+func (d *Backend) removeCollaborator(ctx context.Context, actor proto.User, r proto.Repository, username string) error {
 	repo := r.Name()
 
 	// The event reads the collaborator row, so it is built before the
 	// removal. Failing to build it does not stop the removal: a missing
 	// collaborator is reported by the removal itself, and any other failure
 	// is logged once the removal is done.
-	wh, whErr := d.webhooks.NewCollaboratorEvent(ctx, proto.UserFromContext(ctx), r, username, webhook.CollaboratorEventRemoved)
+	wh, whErr := d.webhooks.NewCollaboratorEvent(ctx, actor, r, username, webhook.CollaboratorEventRemoved)
 
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		if _, err := d.lockResolved(ctx, tx, repo, r.ID()); err != nil {

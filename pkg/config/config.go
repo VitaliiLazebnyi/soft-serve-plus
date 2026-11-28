@@ -1082,6 +1082,24 @@ func (c *Config) check() error {
 		}
 	}
 
+	// The SSH and Git public URLs fill the clone URLs of webhook payloads
+	// and of what the server prints.
+	for _, pu := range []struct{ key, value, scheme string }{
+		{"ssh.public_url", c.SSH.PublicURL, "ssh"},
+		{"git.public_url", c.Git.PublicURL, "git"},
+	} {
+		if pu.value == "" {
+			continue
+		}
+		u, err := url.Parse(pu.value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", pu.key, err)
+		}
+		if u.Scheme != pu.scheme || u.Host == "" {
+			return fmt.Errorf("%s: %q must be an %s:// URL with a host", pu.key, pu.value, pu.scheme)
+		}
+	}
+
 	// Setting only one of the pair would silently serve plain HTTP.
 	if (c.HTTP.TLSKeyPath == "") != (c.HTTP.TLSCertPath == "") {
 		return fmt.Errorf("http.tls_key_path and http.tls_cert_path must be set together")
@@ -1142,8 +1160,8 @@ func (c *Config) checkNotNegative() error {
 		{"git.max_timeout", int64(c.Git.MaxTimeout), noTimeout},
 		{"git.idle_timeout", int64(c.Git.IdleTimeout), noTimeout},
 		{"git.max_connections_per_ip", int64(c.Git.MaxConnectionsPerIP), noLimit},
-		{"http.max_timeout", int64(c.HTTP.MaxTimeout), noLimit},
-		{"http.idle_timeout", int64(c.HTTP.IdleTimeout), noLimit},
+		{"http.max_timeout", int64(c.HTTP.MaxTimeout), noTimeout},
+		{"http.idle_timeout", int64(c.HTTP.IdleTimeout), noTimeout},
 		{"http.max_connections", int64(c.HTTP.MaxConnections), noLimit},
 		{"http.max_connections_per_ip", int64(c.HTTP.MaxConnectionsPerIP), noLimit},
 		{"max_repos_per_user", int64(c.MaxReposPerUser), noLimit},

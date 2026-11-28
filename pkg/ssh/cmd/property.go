@@ -32,8 +32,7 @@ type repoProperty struct {
 
 // repoProperties are the property commands of `repo`. Each setter acts on
 // the repository the command checked (Backend.SetResolvedHidden and the
-// like), not whatever repository has its name by then; the mirror flag has
-// no such setter yet and is set by name.
+// like), not whatever repository has its name by then.
 //
 // Changing the visibility, the hidden flag or the mirror flag takes admin
 // access: making a private repository public exposes it to everyone and a
@@ -77,7 +76,7 @@ var repoProperties = []repoProperty{
 		need:  access.AdminAccess,
 		get:   func(r proto.Repository) string { return strconv.FormatBool(r.IsPrivate()) },
 		setBool: func(ctx context.Context, be *backend.Backend, r proto.Repository, v bool) error {
-			return be.SetResolvedPrivate(ctx, r, v)
+			return be.SetResolvedPrivate(ctx, proto.UserFromContext(ctx), r, v)
 		},
 	},
 	{

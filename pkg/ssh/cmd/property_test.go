@@ -144,10 +144,10 @@ func TestMirrorHiddenSettersNeedAdmin(t *testing.T) {
 	}
 	writerCtx := withUser(t, ctx, be, "writer", false)
 	bossCtx := withUser(t, ctx, be, "boss", false)
-	if err := be.AddCollaborator(ownerCtx, "repo", "writer", access.ReadWriteAccess); err != nil {
+	if err := be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "repo", "writer", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.AddCollaborator(ownerCtx, "repo", "boss", access.AdminAccess); err != nil {
+	if err := be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "repo", "boss", access.AdminAccess); err != nil {
 		t.Fatal(err)
 	}
 

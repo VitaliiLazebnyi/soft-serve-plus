@@ -199,7 +199,7 @@ func (p *pushCreates) remove(name string, pc *pushCreate, gen int) {
 	}()
 
 	ctx := proto.WithUserContext(context.Background(), pc.user)
-	removed, err := p.be.RemovePushCreatedRepository(ctx, pc.repo)
+	removed, err := p.be.RemovePushCreatedRepository(ctx, pc.user, pc.repo)
 	switch {
 	case errors.Is(err, proto.ErrRepoNotFound):
 		// Deleted, or renamed, meanwhile.

@@ -700,10 +700,13 @@ func (d *Backend) importRepository(ctx context.Context, user proto.User, imp imp
 		return nil, err
 	}
 
+	if d.afterImportClone != nil {
+		d.afterImportClone()
+	}
 	// An import stopped while the clone finished is not registered.
 	if err := ctx.Err(); err != nil {
 		d.logger.Error("import stopped after clone", "err", err, "name", imp.name)
-		if rerr := os.RemoveAll(imp.path); rerr != nil {
+		if rerr := d.removeRepoDir(imp.path); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 		return nil, err
@@ -736,7 +739,7 @@ func (d *Backend) importRepository(ctx context.Context, user proto.User, imp imp
 
 	defer func() {
 		if err != nil {
-			d.removeFailedImport(ctx, r)
+			d.removeFailedImport(ctx, user, r)
 			return
 		}
 		// git clone runs no hooks, so nothing else records when the
@@ -763,8 +766,8 @@ func (d *Backend) importRepository(ctx context.Context, user proto.User, imp imp
 // owner may have deleted it and created another under the name meanwhile;
 // only r itself is deleted, by its ID, never what now has its name. ctx may
 // be what stopped the import, so the cleanup does not depend on it.
-func (d *Backend) removeFailedImport(ctx context.Context, r proto.Repository) {
-	err := d.DeleteResolvedRepository(context.WithoutCancel(ctx), r)
+func (d *Backend) removeFailedImport(ctx context.Context, user proto.User, r proto.Repository) {
+	err := d.DeleteResolvedRepository(context.WithoutCancel(ctx), user, r)
 	switch {
 	case err == nil:
 		return
@@ -820,9 +823,11 @@ func (d *Backend) fetchImportLFSObjects(ctx context.Context, r proto.Repository,
 	return err
 }
 
-// DeleteRepository deletes a repository.
-func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
-	return d.deleteRepository(ctx, name, 0, nil)
+// DeleteRepository deletes a repository. actor is the user who deletes it,
+// the sender of the webhook event; nil is no user. ctx carries only the
+// session's public key, which IsServerAdmin honours.
+func (d *Backend) DeleteRepository(ctx context.Context, actor proto.User, name string) error {
+	return d.deleteRepository(ctx, actor, name, 0, nil)
 }
 
 // DeleteResolvedRepository deletes r, a repository the caller looked up and
@@ -830,8 +835,8 @@ func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 // If another repository has taken the name since, as a rename and a create
 // in between can arrange, it returns proto.ErrRepoNotFound and deletes
 // nothing.
-func (d *Backend) DeleteResolvedRepository(ctx context.Context, r proto.Repository) error {
-	return d.deleteRepository(ctx, r.Name(), r.ID(), nil)
+func (d *Backend) DeleteResolvedRepository(ctx context.Context, actor proto.User, r proto.Repository) error {
+	return d.deleteRepository(ctx, actor, r.Name(), r.ID(), nil)
 }
 
 // errRepoKept is returned by deleteRepository when its keep check kept the
@@ -856,10 +861,10 @@ var errRepoKept = errors.New("repository kept")
 // A name with no row is proto.ErrRepoNotFound, whatever is on disk: a
 // directory without a row is left alone, and reported when the server
 // starts (see OrphanRepositoryDirs).
-func (d *Backend) deleteRepository(ctx context.Context, name string, id int64, keep func(tx *db.Tx, m models.Repo) (bool, error)) error {
+func (d *Backend) deleteRepository(ctx context.Context, actor proto.User, name string, id int64, keep func(tx *db.Tx, m models.Repo) (bool, error)) error {
 	name = proto.SanitizeRepo(name)
 
-	ev, r, err := d.deleteEvent(ctx, name)
+	ev, r, err := d.deleteEvent(ctx, actor, name)
 	if err != nil {
 		return err
 	}
@@ -904,7 +909,7 @@ type repoDeleteEvent struct {
 // logged and skipped, and subscribers that cannot be read are logged,
 // rather than stopping the delete. The error is set only when the
 // repository could not be looked up.
-func (d *Backend) deleteEvent(ctx context.Context, name string) (*repoDeleteEvent, proto.Repository, error) {
+func (d *Backend) deleteEvent(ctx context.Context, actor proto.User, name string) (*repoDeleteEvent, proto.Repository, error) {
 	r, err := d.Repository(ctx, name)
 	switch {
 	case errors.Is(err, proto.ErrRepoNotFound):
@@ -912,7 +917,7 @@ func (d *Backend) deleteEvent(ctx context.Context, name string) (*repoDeleteEven
 	case err != nil:
 		return nil, nil, err
 	}
-	ev, err := d.webhooks.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), r, webhook.RepositoryEventActionDelete)
+	ev, err := d.webhooks.NewRepositoryEvent(ctx, actor, r, webhook.RepositoryEventActionDelete)
 	if err != nil {
 		d.logger.Error("deleting repository without webhook event", "repo", name, "err", err)
 		return nil, r, nil
@@ -994,23 +999,26 @@ func (d *Backend) removeRepoFiles(name string, repoID int64) {
 	}
 }
 
-// RenameRepository renames a repository. An error that is not a refusal
-// (see clientError) is logged and returned as proto.ErrServerFault.
-func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName string) error {
-	return d.clientError(ctx, "rename", oldName, d.renameRepository(ctx, oldName, 0, newName))
+// RenameRepository renames a repository. actor is the user who renames it:
+// it must be allowed to claim newName, and is the sender of the webhook
+// event; nil is no user. ctx carries only the session's public key, which
+// IsServerAdmin honours. An error that is not a refusal (see clientError)
+// is logged and returned as proto.ErrServerFault.
+func (d *Backend) RenameRepository(ctx context.Context, actor proto.User, oldName string, newName string) error {
+	return d.clientError(ctx, "rename", oldName, d.renameRepository(ctx, actor, oldName, 0, newName))
 }
 
 // RenameResolvedRepository is RenameRepository for r, a repository the
 // caller looked up and authorized before: another repository under r's name
 // by the time the row is locked is proto.ErrRepoNotFound (see lockResolved).
-func (d *Backend) RenameResolvedRepository(ctx context.Context, r proto.Repository, newName string) error {
-	return d.clientError(ctx, "rename", r.Name(), d.renameRepository(ctx, r.Name(), r.ID(), newName))
+func (d *Backend) RenameResolvedRepository(ctx context.Context, actor proto.User, r proto.Repository, newName string) error {
+	return d.clientError(ctx, "rename", r.Name(), d.renameRepository(ctx, actor, r.Name(), r.ID(), newName))
 }
 
 // renameRepository is RenameRepository without the mapping of errors. With
 // id other than 0 it renames oldName only while that is the repository with
 // ID id.
-func (d *Backend) renameRepository(ctx context.Context, oldName string, id int64, newName string) error {
+func (d *Backend) renameRepository(ctx context.Context, actor proto.User, oldName string, id int64, newName string) error {
 	oldName = proto.SanitizeRepo(oldName)
 	// The repository may predate the rules for new names.
 	if err := proto.ValidateExistingRepo(oldName); err != nil {
@@ -1027,8 +1035,8 @@ func (d *Backend) renameRepository(ctx context.Context, oldName string, id int64
 	}
 
 	// Renaming onto a new name creates it, so it needs the same permission.
-	// The caller is the user and public key on the context.
-	if err := d.checkCanClaim(ctx, proto.UserFromContext(ctx), newName); err != nil {
+	// The caller is actor, and the public key on the context.
+	if err := d.checkCanClaim(ctx, actor, newName); err != nil {
 		return err
 	}
 
@@ -1138,11 +1146,10 @@ func (d *Backend) renameRepository(ctx context.Context, oldName string, id int64
 	// is looked up again, another repository can have it.
 	ctx, cancel := afterChangeContext(ctx)
 	defer cancel()
-	user := proto.UserFromContext(ctx)
 	renamed.Name = newName
 	repo := d.repoFromRow(newName, renamed)
 
-	wh, err := d.webhooks.NewRepositoryRenameEvent(ctx, user, repo, oldName)
+	wh, err := d.webhooks.NewRepositoryRenameEvent(ctx, actor, repo, oldName)
 	if err != nil {
 		d.logger.Error("rename committed but webhook event skipped", "repo", newName, "err", err)
 		return nil
@@ -1630,18 +1637,19 @@ func (d *Backend) setDescription(ctx context.Context, name string, id int64, des
 	}))
 }
 
-// SetPrivate sets the private flag of a repository.
-func (d *Backend) SetPrivate(ctx context.Context, name string, private bool) error {
-	return d.setPrivate(ctx, name, 0, private)
+// SetPrivate sets the private flag of a repository. actor is the user who
+// sets it, the sender of the webhook event; nil is no user.
+func (d *Backend) SetPrivate(ctx context.Context, actor proto.User, name string, private bool) error {
+	return d.setPrivate(ctx, actor, name, 0, private)
 }
 
 // SetResolvedPrivate is SetPrivate for r, a repository the caller looked up
 // and authorized before: see lockResolved.
-func (d *Backend) SetResolvedPrivate(ctx context.Context, r proto.Repository, private bool) error {
-	return d.setPrivate(ctx, r.Name(), r.ID(), private)
+func (d *Backend) SetResolvedPrivate(ctx context.Context, actor proto.User, r proto.Repository, private bool) error {
+	return d.setPrivate(ctx, actor, r.Name(), r.ID(), private)
 }
 
-func (d *Backend) setPrivate(ctx context.Context, name string, id int64, private bool) error {
+func (d *Backend) setPrivate(ctx context.Context, actor proto.User, name string, id int64, private bool) error {
 	name = proto.SanitizeRepo(name)
 
 	var changed bool
@@ -1677,7 +1685,7 @@ func (d *Backend) setPrivate(ctx context.Context, name string, id int64, private
 	m.Private = private
 	repo := d.repoFromRow(name, m)
 
-	wh, err := d.webhooks.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), repo, webhook.RepositoryEventActionVisibilityChange)
+	wh, err := d.webhooks.NewRepositoryEvent(ctx, actor, repo, webhook.RepositoryEventActionVisibilityChange)
 	if err != nil {
 		d.logger.Error("visibility change committed but webhook event skipped", "repo", name, "err", err)
 		return nil

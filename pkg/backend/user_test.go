@@ -190,7 +190,7 @@ func TestDeleteUserWithRepositories(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := be.DeleteRepository(ctx, "owned"); err != nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "owned"); err != nil {
 		t.Fatal(err)
 	}
 	if err := be.DeleteUser(ctx, "owner"); err != nil {
@@ -223,11 +223,11 @@ func TestDeleteRepositoryWithoutDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := be.DeleteRepository(ctx, "orphan"); err != nil {
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "orphan"); err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(be.DeleteRepository(ctx, "orphan"), proto.ErrRepoNotFound) {
-		t.Fatal("not true: errors.Is(be.DeleteRepository(ctx, \"orphan\"), proto.ErrRepoNotFound)")
+	if !errors.Is(be.DeleteRepository(ctx, proto.UserFromContext(ctx), "orphan"), proto.ErrRepoNotFound) {
+		t.Fatal("not true: errors.Is(be.DeleteRepository(ctx, proto.UserFromContext(ctx), \"orphan\"), proto.ErrRepoNotFound)")
 	}
 }
 
@@ -263,7 +263,7 @@ func TestMutationsOnMissingUserOrKey(t *testing.T) {
 		}
 	}
 
-	isErr(be.AddCollaborator(ctx, "repo", "ghost", access.ReadWriteAccess), proto.ErrUserNotFound)
+	isErr(be.AddCollaborator(ctx, proto.UserFromContext(ctx), "repo", "ghost", access.ReadWriteAccess), proto.ErrUserNotFound)
 	isErr(be.AddPublicKey(ctx, "ghost", pk), proto.ErrUserNotFound)
 	isErr(be.RemovePublicKey(ctx, "ghost", pk), proto.ErrUserNotFound)
 	isErr(be.RemovePublicKey(ctx, "alice", pk), proto.ErrPublicKeyNotFound)
@@ -474,8 +474,8 @@ func TestBackendRefusesAnonymousCreatesUnderReadOnlyAnonAccess(t *testing.T) {
 	if !errors.Is(err, proto.ErrUnauthorized) {
 		t.Fatal("not true: errors.Is(err, proto.ErrUnauthorized)")
 	}
-	if !errors.Is(be.RenameRepository(ctx, "a", "anon"), proto.ErrUnauthorized) {
-		t.Fatal("not true: errors.Is(be.RenameRepository(ctx, \"a\", \"anon\"), proto.ErrUnauthorized)")
+	if !errors.Is(be.RenameRepository(ctx, proto.UserFromContext(ctx), "a", "anon"), proto.ErrUnauthorized) {
+		t.Fatal("not true: errors.Is(be.RenameRepository(ctx, proto.UserFromContext(ctx), \"a\", \"anon\"), proto.ErrUnauthorized)")
 	}
 	_, err = be.Repository(ctx, "anon")
 	if !errors.Is(err, proto.ErrRepoNotFound) {
@@ -556,8 +556,8 @@ func TestBackendRefusesNonAdminRenameToNewNameWhenFlagOn(t *testing.T) {
 	}
 
 	userCtx := proto.WithUserContext(ctx, user)
-	if !errors.Is(be.RenameRepository(userCtx, "mine", "renamed"), proto.ErrUnauthorized) {
-		t.Fatal("not true: errors.Is(be.RenameRepository(userCtx, \"mine\", \"renamed\"), proto.ErrUnauthorized)")
+	if !errors.Is(be.RenameRepository(userCtx, proto.UserFromContext(userCtx), "mine", "renamed"), proto.ErrUnauthorized) {
+		t.Fatal("not true: errors.Is(be.RenameRepository(userCtx, proto.UserFromContext(userCtx), \"mine\", \"renamed\"), proto.ErrUnauthorized)")
 	}
 	_, err = be.Repository(ctx, "mine")
 	if err != nil {
@@ -592,7 +592,7 @@ func TestBackendAllowsAdminCreatesWhenFlagOn(t *testing.T) {
 	if errors.Is(err, proto.ErrUnauthorized) {
 		t.Fatal("not true: !errors.Is(err, proto.ErrUnauthorized)")
 	}
-	if err := be.RenameRepository(adminCtx, "made", "made-again"); err != nil {
+	if err := be.RenameRepository(adminCtx, proto.UserFromContext(adminCtx), "made", "made-again"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = be.Repository(ctx, "made-again")
@@ -619,7 +619,7 @@ func TestBackendAllowsNonAdminCreatesWhenFlagOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := be.RenameRepository(userCtx, "mine", "renamed"); err != nil {
+	if err := be.RenameRepository(userCtx, proto.UserFromContext(userCtx), "mine", "renamed"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = be.Repository(ctx, "renamed")
@@ -709,7 +709,7 @@ func TestBackendAllowsAdminKeyCreatesWhenFlagOn(t *testing.T) {
 				// exercised with a registered user.
 				return
 			}
-			if err := be.RenameRepository(keyCtx, "made", "made-again"); err != nil {
+			if err := be.RenameRepository(keyCtx, proto.UserFromContext(keyCtx), "made", "made-again"); err != nil {
 				t.Fatal(err)
 			}
 			_, err = be.Repository(ctx, "made-again")
@@ -1162,7 +1162,7 @@ func TestCheckCanCreateReturnsLookupError(t *testing.T) {
 	breakTable(t, be, "settings")
 	_, cerr := be.CreateRepository(strangerCtx, "new", stranger, proto.RepositoryOptions{})
 	_, ierr := be.ImportRepository(strangerCtx, "new", stranger, offlineRemote, proto.RepositoryOptions{})
-	rerr := be.RenameRepository(strangerCtx, "a", "new")
+	rerr := be.RenameRepository(strangerCtx, proto.UserFromContext(strangerCtx), "a", "new")
 	for _, err := range []error{cerr, ierr, rerr} {
 		if err == nil {
 			t.Fatal("not true: err != nil")
@@ -2059,13 +2059,13 @@ func TestReadableRepositories(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := be.AddCollaborator(ctx, "shared", "collab", access.ReadOnlyAccess); err != nil {
+	if err := be.AddCollaborator(ctx, proto.UserFromContext(ctx), "shared", "collab", access.ReadOnlyAccess); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.AddCollaborator(ctx, "shared-public", "collab", access.ReadWriteAccess); err != nil {
+	if err := be.AddCollaborator(ctx, proto.UserFromContext(ctx), "shared-public", "collab", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.AddCollaborator(ctx, "blocked", "collab", access.NoAccess); err != nil {
+	if err := be.AddCollaborator(ctx, proto.UserFromContext(ctx), "blocked", "collab", access.NoAccess); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2083,7 +2083,7 @@ func TestReadableRepositories(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := be.AddCollaborator(ctx, "gone-secret", "collab", access.ReadOnlyAccess); err != nil {
+	if err := be.AddCollaborator(ctx, proto.UserFromContext(ctx), "gone-secret", "collab", access.ReadOnlyAccess); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(be.repoPath("gone-public")); err != nil {

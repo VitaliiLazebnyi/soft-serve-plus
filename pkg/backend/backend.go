@@ -99,6 +99,9 @@ type Backend struct {
 	// repository's directory rp, right after the snapshot of its refs, so
 	// it follows the snapshot wherever RemovePushCreatedRepository takes it.
 	afterRefSnapshot func(rp string)
+	// afterImportClone, when set, runs in importRepository once the clone
+	// succeeded, before ctx is checked.
+	afterImportClone func()
 }
 
 // noReplaceObjectsEnv is the variable that makes git read objects as they

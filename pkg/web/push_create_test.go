@@ -237,14 +237,14 @@ func TestHTTPPushCreateCleanupChecksID(t *testing.T) {
 	if got := f.do(http.MethodGet, "/name.git/info/refs?service=git-receive-pack", auth).Code; got != http.StatusOK {
 		t.Fatalf("f.do(http.MethodGet, \"/name.git/info/refs?service=git-receive-pack\", auth).Code = %v, want %v", got, http.StatusOK)
 	}
-	if err := f.be.RenameRepository(ownerCtx, "name", "moved"); err != nil {
+	if err := f.be.RenameRepository(ownerCtx, proto.UserFromContext(ownerCtx), "name", "moved"); err != nil {
 		t.Fatal(err)
 	}
 	_, err := f.be.CreateRepository(ownerCtx, "name", f.owner, proto.RepositoryOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.be.AddCollaborator(ownerCtx, "name", "stranger", access.ReadWriteAccess); err != nil {
+	if err := f.be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "name", "stranger", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 
@@ -272,7 +272,7 @@ func TestHTTPPushCreateCleanupKeepsUsed(t *testing.T) {
 	if got := f.do(http.MethodGet, "/collab.git/info/refs?service=git-receive-pack", auth).Code; got != http.StatusOK {
 		t.Fatalf("f.do(http.MethodGet, \"/collab.git/info/refs?service=git-receive-pack\", auth).Code = %v, want %v", got, http.StatusOK)
 	}
-	if err := f.be.AddCollaborator(ownerCtx, "collab", "owner", access.ReadOnlyAccess); err != nil {
+	if err := f.be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "collab", "owner", access.ReadOnlyAccess); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.push(t, "collab", auth, "garbage"); got != http.StatusOK {
@@ -398,7 +398,7 @@ func TestHTTPPushCreateWaitedRequestResolvesAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := fetch("removed", func() {
-		if err := f.be.DeleteRepository(ownerCtx, "removed"); err != nil {
+		if err := f.be.DeleteRepository(ownerCtx, proto.UserFromContext(ownerCtx), "removed"); err != nil {
 			t.Fatal(err)
 		}
 	})

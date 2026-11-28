@@ -974,7 +974,7 @@ func TestWebhookCommandsRequireAdminAccess(t *testing.T) {
 
 	reader := func(t *testing.T) context.Context {
 		rc := withUser(t, ctxBase, beBase, "reader", false)
-		if err := beBase.AddCollaborator(ownerCtx, "hooks", "reader", access.ReadOnlyAccess); err != nil {
+		if err := beBase.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "hooks", "reader", access.ReadOnlyAccess); err != nil {
 			t.Fatal(err)
 		}
 		return rc
