@@ -55,6 +55,10 @@ type Server struct {
 	listeners []*serveListener
 	closed    bool
 
+	// beforeCronStart, when a test sets it, runs in Start once the closed
+	// check has passed, with mu held, before the scheduler starts.
+	beforeCronStart func()
+
 	// drain is how long Shutdown lets the servers drain; zero is
 	// drainTimeout.
 	drain time.Duration
@@ -370,6 +374,14 @@ func (s *Server) Start(ctx context.Context) error {
 		return nil
 	}
 	s.listeners = listeners
+	if s.beforeCronStart != nil {
+		s.beforeCronStart()
+	}
+	// Started under the lock that the closed check holds, so a Shutdown
+	// that runs now, and stops the scheduler last, stops it for good.
+	if s.Cron != nil {
+		s.Cron.Start()
+	}
 	s.mu.Unlock()
 
 	// Each server reports here when it stops. The first one to fail ends
@@ -396,7 +408,6 @@ func (s *Server) Start(ctx context.Context) error {
 		}()
 	}
 
-	s.Cron.Start()
 	for range services {
 		if err := <-errc; err != nil {
 			s.logger.Error("server stopped", "err", err)
