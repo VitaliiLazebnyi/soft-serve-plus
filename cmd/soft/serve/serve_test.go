@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/soft-serve/cmd"
 
@@ -356,19 +357,23 @@ func TestSignalsStopRequested(t *testing.T) {
 	logger := log.New(&out)
 	logger.SetLevel(log.DebugLevel)
 	sigs := testSignals()
-	if sigs.stopRequested(logger) {
+	if sigs.stopRequested(logger, true) {
 		t.Fatal("a stop was requested with no signal")
 	}
 	sigs.hup <- syscall.SIGHUP
-	if sigs.stopRequested(logger) {
+	if sigs.stopRequested(logger, true) {
 		t.Fatal("SIGHUP asked for a stop")
 	}
 	if len(sigs.hup) != 0 || !strings.Contains(out.String(), "ignoring SIGHUP") {
 		t.Errorf("SIGHUP was not taken and logged: %d left, log %q", len(sigs.hup), out.String())
 	}
+	// After NewServer the SIGHUP stays for the reload.
 	sigs.hup <- syscall.SIGHUP
+	if sigs.stopRequested(logger, false) || len(sigs.hup) != 1 {
+		t.Fatalf("a SIGHUP was taken or asked for a stop: %d left", len(sigs.hup))
+	}
 	sigs.term <- syscall.SIGTERM
-	if !sigs.stopRequested(logger) {
+	if !sigs.stopRequested(logger, true) {
 		t.Fatal("SIGTERM did not ask for a stop")
 	}
 	if len(sigs.term) != 0 {
@@ -457,6 +462,34 @@ func TestServeStopsOnSignalWhileStarting(t *testing.T) {
 			t.Errorf("the SIGHUP was not taken between the steps; the log:\n%s", logs.String())
 		}
 	})
+}
+
+// A SIGHUP that comes after NewServer, which has loaded the certificates, is
+// not lost: the server reloads them once it serves.
+func TestServeReloadsOnSIGHUPAfterNewServer(t *testing.T) {
+	sigs, logs, _, env, _ := newStartingEnv(t, "skipping the hooks", syscall.SIGHUP, true)
+	var once sync.Once
+	sendHUP := logs.onWrite
+	logs.onWrite = func(p []byte) {
+		sendHUP(p)
+		if strings.Contains(string(p), "starting the servers") {
+			once.Do(func() {
+				// Let the reload happen before the stop.
+				go func() {
+					for i := 0; i < 3000 && !strings.Contains(logs.String(), "reloading TLS certificates"); i++ {
+						time.Sleep(time.Millisecond)
+					}
+					sigs.term <- syscall.SIGTERM
+				}()
+			})
+		}
+	}
+	if err := serveWithSignals(context.Background(), env, true, sigs); err != nil {
+		t.Fatalf("serve returned %v, want nil", err)
+	}
+	if !strings.Contains(logs.String(), "reloading TLS certificates") {
+		t.Errorf("the SIGHUP after NewServer was dropped; the log:\n%s", logs.String())
+	}
 }
 
 // signalLog is a log buffer that calls onWrite, when set, with each write,
