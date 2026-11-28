@@ -65,7 +65,10 @@ func (d FileItemDelegate) Update(msg tea.Msg, m *list.Model) tea.Cmd {
 	case tea.KeyPressMsg:
 		switch {
 		case key.Matches(msg, d.common.KeyMap.Copy):
-			return copyCmd(item.entry.Name(), fmt.Sprintf("File name %q copied to clipboard", item.entry.Name()))
+			// The name shown, as the stash copy does with its message: a
+			// name with a newline or an escape sequence pasted into a
+			// shell would run commands.
+			return copyCmd(item.Title(), fmt.Sprintf("File name %q copied to clipboard", item.Title()))
 		}
 	}
 	return nil

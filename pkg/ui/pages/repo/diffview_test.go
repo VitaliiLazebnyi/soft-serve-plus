@@ -70,7 +70,7 @@ func newDiffPanes(t *testing.T) map[string]diffPane {
 			m: s, vp: s.vp,
 			shown: func() bool { return s.state == stashStatePatch && s.currentPatch.Diff != nil },
 			open: func(d *git.Diff) tea.Cmd {
-				return s.Update(StashPatchMsg{Diff: d, gen: s.gen})
+				return s.Update(StashPatchMsg{Diff: d, patch: s.patch, gen: s.gen})
 			},
 		},
 	}
@@ -319,7 +319,7 @@ func TestStashLargePatchRendersOutsideUpdate(t *testing.T) {
 	diff := largeDiff()
 
 	var cmd tea.Cmd
-	if n := allocated(func() { cmd = s.Update(StashPatchMsg{Diff: diff}) }); n > updateAllocMax {
+	if n := allocated(func() { cmd = s.Update(StashPatchMsg{Diff: diff, patch: s.patch}) }); n > updateAllocMax {
 		t.Fatalf("Update allocated %d bytes for a %d-byte patch; want at most %d", n, len(diff.Patch), updateAllocMax)
 	}
 	if deliverAll(s, cmd) == 0 {

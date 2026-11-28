@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/soft-serve/pkg/ui/common"
 	"github.com/charmbracelet/soft-serve/pkg/ui/components/code"
 	"github.com/charmbracelet/soft-serve/pkg/ui/components/selector"
+	"github.com/charmbracelet/soft-serve/pkg/ui/styles"
 	"github.com/charmbracelet/soft-serve/pkg/ui/syntax"
 )
 
@@ -91,6 +92,10 @@ func (m FileContentMsg) pane() paneID { return paneFiles }
 // FileBlameMsg is a message that contains the blame of a file.
 type FileBlameMsg struct {
 	blame *git.Blame
+	// note is the blame formatted for the side of the content, built by the
+	// command that loaded the blame: formatting a large file takes long
+	// enough to freeze the session when done in Update.
+	note string
 	// load is the Files load the blame was requested in.
 	load int
 	gen  uint64
@@ -342,7 +347,7 @@ func (f *Files) Update(msg tea.Msg) tea.Cmd {
 		f.currentBlame = msg.blame
 		f.activeView = filesViewContent
 		f.code.UseGlamour = false
-		cmds = append(cmds, f.code.SetSideNote(renderBlame(f.common, f.currentItem, msg.blame)))
+		cmds = append(cmds, f.code.SetSideNote(msg.note))
 	case selector.SelectMsg:
 		switch sel := msg.IdentifiableItem.(type) {
 		case FileItem:
@@ -622,6 +627,7 @@ func (f *Files) selectFileCmd(item FileItem, filePath string, index int) tea.Cmd
 // fetchBlameCmd returns a command that loads the blame of the current file.
 func (f *Files) fetchBlameCmd() tea.Cmd {
 	repo, ref, item, load, gen := f.repo, f.ref, f.currentItem, f.load, f.gen
+	st := f.common.Styles
 	ctx := f.fileLoad.Start(f.common.Context())
 	return func() tea.Msg {
 		if ctx.Err() != nil {
@@ -641,11 +647,16 @@ func (f *Files) fetchBlameCmd() tea.Cmd {
 			return loadError(ctx, paneFiles, gen, err)
 		}
 
-		return FileBlameMsg{blame: b, load: load, gen: gen}
+		note := renderBlame(st, item, b)
+		if ctx.Err() != nil {
+			// The load was cancelled while the note was formatted.
+			return nil
+		}
+		return FileBlameMsg{blame: b, note: note, load: load, gen: gen}
 	}
 }
 
-func renderBlame(c *common.Common, f *FileItem, b *git.Blame) string {
+func renderBlame(st *styles.Styles, f *FileItem, b *git.Blame) string {
 	if f == nil || f.entry.IsTree() || b == nil {
 		return ""
 	}
@@ -660,9 +671,9 @@ func renderBlame(c *common.Common, f *FileItem, b *git.Blame) string {
 		}
 		who := termtext.Text(fmt.Sprintf("%s <%s>", commit.Author.Name, commit.Author.Email))
 		line := fmt.Sprintf("%s %s %s",
-			c.Styles.Tree.Blame.Hash.Render(commit.ID.String()[:7]),
-			c.Styles.Tree.Blame.Message.Render(termtext.Text(commit.Summary())),
-			c.Styles.Tree.Blame.Who.Render(who),
+			st.Tree.Blame.Hash.Render(commit.ID.String()[:7]),
+			st.Tree.Blame.Message.Render(termtext.Text(commit.Summary())),
+			st.Tree.Blame.Who.Render(who),
 		)
 		if line != prev {
 			lines = append(lines, line)
