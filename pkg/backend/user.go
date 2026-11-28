@@ -268,7 +268,11 @@ func repoAccessLevel(r proto.Repository, user proto.User, anon, collabAccess acc
 // user's collaborations once for the whole list instead of once per
 // repository. Like Readable, it leaves out a row whose directory is gone
 // for everyone but admins, who are listed every row.
-func (d *Backend) ReadableRepositories(ctx context.Context, user proto.User) ([]proto.Repository, error) {
+// Its lookups run under accessLookupTimeout together; the repositories
+// returned hold no context.
+func (d *Backend) ReadableRepositories(ctx context.Context, user proto.User) (_ []proto.Repository, err error) {
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 	repos, err := d.Repositories(ctx)
 	if err != nil {
 		return nil, err
@@ -314,15 +318,20 @@ func (d *Backend) ReadableRepositories(ctx context.Context, user proto.User) ([]
 // ctx, is listed every repository. The session's key is not looked up again,
 // as for ReadableForUser, so a failed lookup cannot turn the list into the
 // anonymous one; an error listing the repositories is returned.
-func (d *Backend) ReadableRepositoriesForUser(ctx context.Context, user proto.User) ([]proto.Repository, error) {
+// The lookups run under accessLookupTimeout.
+func (d *Backend) ReadableRepositoriesForUser(ctx context.Context, user proto.User) (_ []proto.Repository, err error) {
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 	if d.IsServerAdmin(ctx, user) {
 		return d.Repositories(ctx)
 	}
 	return d.ReadableRepositories(ctx, user)
 }
 
-// User finds a user by username.
-func (d *Backend) User(ctx context.Context, username string) (proto.User, error) {
+// User finds a user by username. The lookup runs under accessLookupTimeout.
+func (d *Backend) User(ctx context.Context, username string) (_ proto.User, err error) {
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 	username = strings.ToLower(username)
 	if err := proto.ValidateUsername(username); err != nil {
 		return nil, err

@@ -87,11 +87,13 @@ func (d *Backend) AnonAccessSetting(ctx context.Context) (access.Level, error) {
 	return d.anonAccess(ctx)
 }
 
-// anonAccess is AnonAccessSetting.
-func (d *Backend) anonAccess(ctx context.Context) (access.Level, error) {
+// anonAccess is AnonAccessSetting. The lookup runs under accessLookupTimeout.
+func (d *Backend) anonAccess(ctx context.Context) (_ access.Level, err error) {
 	if d.cfg.AnonAccess != nil {
 		return *d.cfg.AnonAccess, nil
 	}
+	ctx, done := d.accessLookup(ctx)
+	defer func() { err = done(err) }()
 
 	level, err := d.store.GetAnonAccess(ctx, d.db)
 	if err != nil {

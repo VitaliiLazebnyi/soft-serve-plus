@@ -217,7 +217,7 @@ func (d *Backend) accessLookup(ctx context.Context) (context.Context, func(error
 	lctx, cancel := context.WithTimeout(ctx, limit)
 	return lctx, func(err error) error {
 		defer cancel()
-		if err != nil && ctx.Err() == nil && errors.Is(lctx.Err(), context.DeadlineExceeded) {
+		if err != nil && !errors.Is(err, ErrAccessTimeout) && ctx.Err() == nil && errors.Is(lctx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("%w after %v: %w", ErrAccessTimeout, limit, err)
 		}
 		return err
