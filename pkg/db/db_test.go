@@ -31,7 +31,7 @@ func TestOpenUnknownDriver(t *testing.T) {
 }
 
 // waitingForWriter reports whether a goroutine waits for another write
-// transaction: for its turn in DB.transaction, or for SQLite's write lock in
+// transaction: for its turn in DB.takeWriteTurn, or for SQLite's write lock in
 // SQLite's busy handler.
 func waitingForWriter() bool {
 	buf := make([]byte, 1<<20)
@@ -45,7 +45,8 @@ func waitingForWriter() bool {
 	}
 	for _, g := range strings.Split(string(buf), "\n\n") {
 		header, frames, _ := strings.Cut(g, "\n")
-		if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/charmbracelet/soft-serve/pkg/db.(*DB).transaction(") {
+		if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/charmbracelet/soft-serve/pkg/db.(*DB).takeWriteTurn(") &&
+			strings.Contains(frames, "github.com/charmbracelet/soft-serve/pkg/db.(*DB).transaction(") {
 			return true
 		}
 		if strings.Contains(frames, "modernc.org/sqlite/lib._sqliteDefaultBusyCallback(") {
@@ -469,6 +470,136 @@ func TestSqliteWritersTakeTurns(t *testing.T) {
 	}
 }
 
+// TestSqliteAutocommitWritersTakeTurns is TestSqliteWritersTakeTurns with
+// statements that write outside a transaction in the burst: they queue with
+// the write transactions instead of waiting on SQLite's busy handler, which
+// the transactions between them outlast.
+func TestSqliteAutocommitWritersTakeTurns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := filepath.Join(t.TempDir(), "test.db") + "?_pragma=busy_timeout(50)"
+	d, err := Open(ctx, "sqlite", dsn, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close() //nolint:errcheck
+	if _, err := d.ExecContext(ctx, "CREATE TABLE t (n INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+
+	const each = 12
+	start := make(chan struct{})
+	errs := make(chan error, 3*each)
+	var wg sync.WaitGroup
+	for i := range each {
+		wg.Go(func() {
+			<-start
+			errs <- d.TransactionContext(ctx, func(tx *Tx) error {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO t (n) VALUES (?)", i); err != nil {
+					return err
+				}
+				// Hold the write lock as a slow commit would; all the
+				// writers together hold it for several busy_timeouts.
+				time.Sleep(20 * time.Millisecond)
+				return nil
+			})
+		})
+		wg.Go(func() {
+			<-start
+			_, err := d.ExecContext(ctx, "INSERT INTO t (n) VALUES (?)", each+i)
+			errs <- err
+		})
+		wg.Go(func() {
+			<-start
+			var n int
+			errs <- d.GetContext(ctx, &n, "INSERT INTO t (n) VALUES (?) RETURNING n", 2*each+i)
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("writer: %v", err)
+		}
+	}
+
+	var n int
+	if err := d.GetContext(ctx, &n, "SELECT COUNT(*) FROM t"); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3*each {
+		t.Errorf("rows = %d, want %d", n, 3*each)
+	}
+}
+
+// TestSqlitePoolWriteWaitEndsWithContext checks that a statement that writes
+// outside a transaction gives up waiting for the turn when its context ends,
+// and that a read on the pool does not wait for the turn.
+func TestSqlitePoolWriteWaitEndsWithContext(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, err := Open(ctx, "sqlite", filepath.Join(t.TempDir(), "test.db"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close() //nolint:errcheck
+	if _, err := d.ExecContext(ctx, "CREATE TABLE t (n INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+
+	held := make(chan struct{})
+	release := make(chan struct{})
+	writerErr := make(chan error, 1)
+	go func() {
+		writerErr <- d.TransactionContext(ctx, func(*Tx) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+
+	// Reads do not wait for the turn, so they are not stopped by the
+	// deadline below, whichever order the statements run in.
+	var n int
+	if err := d.GetContext(ctx, &n, "SELECT COUNT(*) FROM t"); err != nil {
+		t.Errorf("read on the pool: %v", err)
+	}
+
+	for name, write := range map[string]func(context.Context) error{
+		"exec": func(c context.Context) error {
+			_, err := d.ExecContext(c, "INSERT INTO t (n) VALUES (1)")
+			return err
+		},
+		"get": func(c context.Context) error {
+			return d.GetContext(c, &n, "INSERT INTO t (n) VALUES (1) RETURNING n")
+		},
+		"select": func(c context.Context) error {
+			var ns []int
+			return d.SelectContext(c, &ns, "UPDATE t SET n = 2 RETURNING n")
+		},
+	} {
+		wctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond) // meant to run out while the transaction holds its turn
+		if err := write(wctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: waiting write = %v, want context.DeadlineExceeded", name, err)
+		}
+		cancel()
+	}
+
+	close(release)
+	if err := <-writerErr; err != nil {
+		t.Fatal(err)
+	}
+	// With the turn free, the same write goes through.
+	if _, err := d.ExecContext(ctx, "INSERT INTO t (n) VALUES (1)"); err != nil {
+		t.Errorf("write after the turn is free: %v", err)
+	}
+	if err := d.GetContext(ctx, &n, "SELECT COUNT(*) FROM t"); err != nil || n != 1 {
+		t.Errorf("rows = %d, %v; want 1 (the cancelled writes left nothing)", n, err)
+	}
+}
+
 // TestSqliteWriterWaitEndsWithContext checks that a write transaction
 // waiting for its turn gives up when its context ends, and that reads do
 // not wait for the turn at all.
@@ -804,6 +935,21 @@ func TestSqliteDSN(t *testing.T) {
 		// Any of a repeated mode or immutable counts.
 		"file:soft-serve.db?mode=rw&mode=ro":         "file:soft-serve.db?mode=rw&mode=ro&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate",
 		"file:soft-serve.db?immutable=0&immutable=1": "file:soft-serve.db?immutable=0&immutable=1&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate",
+		// An empty _txlock is ignored by the driver, and while it comes
+		// first so is any later one: it is dropped, so the added one counts.
+		"soft-serve.db?_txlock=":                   "soft-serve.db?" + added,
+		"soft-serve.db?_txlock":                    "soft-serve.db?" + added,
+		"soft-serve.db?_txlock=&_txlock=deferred":  "soft-serve.db?_txlock=deferred&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)",
+		"soft-serve.db?_txlock=deferred&_txlock=":  "soft-serve.db?_txlock=deferred&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)",
+		"soft-serve.db?%5Ftxlock=&mode=rwc":        "soft-serve.db?mode=rwc&" + added,
+		"soft-serve.db?_busy_timeout=100&_txlock=": "soft-serve.db?_busy_timeout=100&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_txlock=immediate",
+		"soft-serve.db?_txlock=EXCLUSIVE":          "soft-serve.db?_txlock=EXCLUSIVE&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)",
+		// The driver reads keys as written, so another case is not _txlock.
+		"soft-serve.db?_TXLOCK=deferred": "soft-serve.db?_TXLOCK=deferred&" + added,
+		// An empty foreign-keys shorthand applies nothing, and an empty
+		// alias hides the key in front of it.
+		"soft-serve.db?_fk=":                   "soft-serve.db?_fk=&" + added,
+		"soft-serve.db?_foreign_keys=off&_fk=": "soft-serve.db?_foreign_keys=off&_fk=&" + added,
 		// Starting with "?", the whole string is a file name to the driver.
 		"?odd": "?odd",
 	} {
@@ -1156,5 +1302,120 @@ func TestOpenSqliteReadOnlyKeepsJournalMode(t *testing.T) {
 			t.Errorf("%s: journal mode %q, %v; want delete", q, m, err)
 		}
 		ro.Close() //nolint:errcheck
+	}
+}
+
+// A data source with an empty _txlock still begins write transactions
+// IMMEDIATE: the driver ignores the empty setting, so the one the server adds
+// has to be the first. A DEFERRED transaction would begin while another
+// connection holds the write lock; an IMMEDIATE one waits for it, and here
+// gives up after the busy timeout.
+func TestOpenEmptyTxlockBeginsImmediate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := filepath.Join(t.TempDir(), "test.db") + "?_txlock=&_pragma=busy_timeout(100)"
+	d, err := Open(ctx, "sqlite", dsn, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close() //nolint:errcheck
+	if _, err := d.ExecContext(ctx, "CREATE TABLE t (n INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := d.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close() //nolint:errcheck
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(ctx, "ROLLBACK") //nolint:errcheck
+
+	called := false
+	err = d.TransactionContext(ctx, func(*Tx) error {
+		called = true
+		return nil
+	})
+	if err == nil || called {
+		t.Errorf("write transaction while another connection holds the write lock: called = %v, err = %v; want it to fail at BEGIN", called, err)
+	}
+}
+
+// The connect timeout counts as set by what the data source and the
+// environment set, not by the word appearing in them: in a password, a
+// database name or a quoted value.
+func TestPostgresConnectTimeoutSet(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		dsn  string
+		env  string
+		want bool
+	}{
+		{name: "none", dsn: "postgres://u@localhost/soft", want: false},
+		{name: "none, key/value", dsn: "host=localhost user=u dbname=soft", want: false},
+		{name: "url query", dsn: "postgres://u@localhost/soft?sslmode=disable&connect_timeout=3", want: true},
+		{name: "url query, postgresql scheme", dsn: "postgresql://u@localhost/soft?connect_timeout=3", want: true},
+		{name: "url query, zero", dsn: "postgres://u@localhost/soft?connect_timeout=0", want: true},
+		{name: "url query, empty", dsn: "postgres://u@localhost/soft?connect_timeout=", want: false},
+		{name: "url password", dsn: "postgres://u:connect_timeout@localhost/soft", want: false},
+		{name: "url dbname", dsn: "postgres://u@localhost/connect_timeout", want: false},
+		{name: "url other parameter's value", dsn: "postgres://u@localhost/soft?application_name=connect_timeout", want: false},
+		{name: "key/value", dsn: "host=localhost connect_timeout=7 user=u", want: true},
+		{name: "key/value, zero", dsn: "host=localhost connect_timeout=0", want: true},
+		{name: "key/value, spaces around =", dsn: "host=localhost connect_timeout = 7", want: true},
+		{name: "key/value, quoted value", dsn: "host=localhost connect_timeout='7'", want: true},
+		{name: "key/value, empty", dsn: "host=localhost connect_timeout=", want: false},
+		{name: "key/value password", dsn: "host=localhost password=connect_timeout=1", want: false},
+		{name: "key/value quoted password", dsn: "host=localhost password='x connect_timeout=1 y'", want: false},
+		{name: "key/value quoted password with escaped quote", dsn: `host=localhost password='it\'s connect_timeout=1' user=u`, want: false},
+		{name: "key/value dbname", dsn: "host=localhost dbname=connect_timeout", want: false},
+		{name: "key/value quoted dbname", dsn: "host=localhost dbname='connect_timeout'", want: false},
+		{name: "key/value quoted password, then the key", dsn: "password='a b' connect_timeout=2", want: true},
+		{name: "environment", dsn: "host=localhost", env: "5", want: true},
+		{name: "environment, zero", dsn: "host=localhost", env: "0", want: true},
+		{name: "environment, url", dsn: "postgres://u@localhost/soft", env: "5", want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PGCONNECT_TIMEOUT", tt.env)
+			if got := postgresConnectTimeoutSet(tt.dsn); got != tt.want {
+				t.Errorf("postgresConnectTimeoutSet(%q) with PGCONNECT_TIMEOUT=%q = %v, want %v", tt.dsn, tt.env, got, tt.want)
+			}
+		})
+	}
+}
+
+// The default connect timeout applies unless a timeout is set, and an
+// explicit 0 (wait forever) is left alone.
+func TestPostgresConfigDefaultConnectTimeout(t *testing.T) {
+	t.Setenv("PGCONNECT_TIMEOUT", "")
+	os.Unsetenv("PGCONNECT_TIMEOUT") //nolint:errcheck
+	for dsn, want := range map[string]time.Duration{
+		"postgres://u:connect_timeout@localhost/soft":               defaultPostgresConnectTimeout,
+		"postgres://u@localhost/connect_timeout":                    defaultPostgresConnectTimeout,
+		"host=localhost password='a connect_timeout=1'":             defaultPostgresConnectTimeout,
+		"host=localhost dbname=connect_timeout":                     defaultPostgresConnectTimeout,
+		"postgres://u@localhost/soft?connect_timeout=":              defaultPostgresConnectTimeout,
+		"postgres://u@localhost/soft?connect_timeout=0":             0,
+		"host=localhost password=connect_timeout connect_timeout=0": 0,
+		"host=localhost connect_timeout='2'":                        2 * time.Second,
+	} {
+		cfg, err := postgresConfig(dsn, defaultPostgresConnectTimeout)
+		if err != nil {
+			t.Fatalf("postgresConfig(%q): %v", dsn, err)
+		}
+		if cfg.ConnectTimeout != want {
+			t.Errorf("postgresConfig(%q).ConnectTimeout = %v, want %v", dsn, cfg.ConnectTimeout, want)
+		}
+	}
+
+	t.Setenv("PGCONNECT_TIMEOUT", "0")
+	cfg, err := postgresConfig("host=localhost", defaultPostgresConnectTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ConnectTimeout != 0 {
+		t.Errorf("ConnectTimeout with PGCONNECT_TIMEOUT=0 = %v, want 0", cfg.ConnectTimeout)
 	}
 }

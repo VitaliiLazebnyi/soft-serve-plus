@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"charm.land/log/v2"
 	"github.com/jmoiron/sqlx"
@@ -24,12 +26,22 @@ import (
 // DB is a Soft Serve database connection pool. It wraps the sqlx handle
 // rather than embedding it, so every query goes through the methods of DB,
 // which trace it and map its error.
+//
+// On SQLite a handle runs one write at a time, in the order they arrive (see
+// transaction): a write transaction, and also a statement that writes
+// outside one, which ExecContext takes to be any statement, and
+// GetContext and SelectContext take to be one that starts with INSERT,
+// UPDATE, DELETE or REPLACE or has a RETURNING clause. Reads take no turn.
+// So code that runs inside a write transaction must use the Tx, never the
+// pool: a write on the pool would wait for the turn its own transaction
+// holds, until its context ends. On Postgres there is no queue.
 type DB struct {
 	x      *sqlx.DB
 	logger *log.Logger // query trace, set only with Options.Trace
 	errLog *log.Logger // constraint violation detail, see mapError
-	// writeSlot, on SQLite, is held by the one write transaction of this
-	// handle that may be open at a time. See transaction.
+	// writeSlot, on SQLite, is held by the one write of this handle that
+	// may be in progress at a time: a write transaction, or a statement
+	// that writes outside one. See transaction and takeWriteTurn.
 	writeSlot chan struct{}
 }
 
@@ -108,21 +120,84 @@ func postgresConfig(dsn string, timeout time.Duration) (pq.Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	if !postgresConnectTimeoutSet(dsn) {
+	// A timeout above zero came from the data source, the environment or a
+	// service file; zero is unset, unless the data source or the environment
+	// says it is 0.
+	if cfg.ConnectTimeout == 0 && !postgresConnectTimeoutSet(dsn) {
 		cfg.ConnectTimeout = timeout
 	}
 	return cfg, nil
 }
 
 // postgresConnectTimeoutSet reports whether the data source or the
-// environment names a connect_timeout. A data source in URL form names it as
-// a query parameter, a key/value one as a key; either way the word appears in
-// it, and lib/pq rejects a parameter it does not know.
+// environment sets a connect_timeout, 0 (wait forever) included. A non-empty
+// PGCONNECT_TIMEOUT does; so does a non-empty connect_timeout among the
+// parameters of the data source, which are the query of a URL or the keys of
+// a key/value string. The word in a password or a database name does not.
+// An empty value counts as not set, as lib/pq's URL form treats it.
 func postgresConnectTimeoutSet(dsn string) bool {
-	if _, ok := os.LookupEnv("PGCONNECT_TIMEOUT"); ok {
+	if os.Getenv("PGCONNECT_TIMEOUT") != "" {
 		return true
 	}
-	return strings.Contains(dsn, "connect_timeout")
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		return err == nil && u.Query().Get("connect_timeout") != ""
+	}
+	return postgresKeywords(dsn)["connect_timeout"] != ""
+}
+
+// postgresKeywords splits a key/value data source into its keys and values,
+// as lib/pq does (after libpq's conninfo_parse): keys and values separated
+// by "=" and spaces, a value plain with backslash escapes or in single
+// quotes with backslash escapes. A string that does not parse gives the
+// keys read before the error; lib/pq rejects it anyway.
+func postgresKeywords(dsn string) map[string]string {
+	opt := make(map[string]string)
+	s := []rune(dsn)
+	i := 0
+	skipSpaces := func() {
+		for i < len(s) && unicode.IsSpace(s[i]) {
+			i++
+		}
+	}
+	for {
+		skipSpaces()
+		if i >= len(s) {
+			return opt
+		}
+		start := i
+		for i < len(s) && !unicode.IsSpace(s[i]) && s[i] != '=' {
+			i++
+		}
+		key := string(s[start:i])
+		skipSpaces()
+		if i >= len(s) || s[i] != '=' {
+			return opt
+		}
+		i++
+		skipSpaces()
+		var val []rune
+		switch {
+		case i >= len(s):
+		case s[i] == '\'':
+			i++
+			for ; i < len(s) && s[i] != '\''; i++ {
+				if s[i] == '\\' && i+1 < len(s) {
+					i++
+				}
+				val = append(val, s[i])
+			}
+			i++
+		default:
+			for ; i < len(s) && !unicode.IsSpace(s[i]); i++ {
+				if s[i] == '\\' && i+1 < len(s) {
+					i++
+				}
+				val = append(val, s[i])
+			}
+		}
+		opt[key] = string(val)
+	}
 }
 
 // defaultSqliteBusyTimeout is the busy timeout, in milliseconds, a SQLite
@@ -217,17 +292,49 @@ func sqliteDSN(dsn string) (string, error) {
 	if !journal && !sqliteReadOnly(dsn, q) {
 		add = append(add, "_pragma=journal_mode(WAL)")
 	}
-	if !q.Has("_txlock") {
+	// The driver takes the first _txlock and ignores it when it is empty,
+	// so an empty one in front would also hide the one added below. Drop
+	// the empty ones; only then does a later value, or the added one, count.
+	if slices.Contains(q["_txlock"], "") {
+		dsn, q = dropEmptyKey(dsn, i, q, "_txlock")
+	}
+	if q.Get("_txlock") == "" {
 		add = append(add, "_txlock=immediate")
 	}
 	if len(add) == 0 {
 		return dsn, nil
 	}
-	sep := "?"
-	if i > 0 {
-		sep = "&"
+	sep := "&"
+	switch {
+	case !strings.Contains(dsn, "?"):
+		sep = "?"
+	case strings.HasSuffix(dsn, "?"):
+		sep = ""
 	}
 	return dsn + sep + strings.Join(add, "&"), nil
+}
+
+// dropEmptyKey returns dsn, whose query starts after the "?" at index i, and
+// its parsed query q without the parameters named key that have an empty
+// value.
+func dropEmptyKey(dsn string, i int, q url.Values, key string) (string, url.Values) {
+	var kept []string
+	for _, part := range strings.Split(dsn[i+1:], "&") {
+		k, v, _ := strings.Cut(part, "=")
+		if k, err := url.QueryUnescape(k); err == nil && k == key {
+			if v, err := url.QueryUnescape(v); err == nil && v == "" {
+				continue
+			}
+		}
+		kept = append(kept, part)
+	}
+	dsn = dsn[:i+1] + strings.Join(kept, "&")
+	q = maps.Clone(q)
+	q[key] = slices.DeleteFunc(slices.Clone(q[key]), func(v string) bool { return v == "" })
+	if len(q[key]) == 0 {
+		delete(q, key)
+	}
+	return dsn, q
 }
 
 // pragmaState is what a data source sets a boolean pragma to.
@@ -262,9 +369,13 @@ func sqlitePragmas(q url.Values) (fk pragmaState, busy, journal bool) {
 			fk = pragmaOff
 		}
 	}
-	for _, k := range []string{"_fk", "_foreign_keys"} {
-		for _, v := range q[k] {
-			set(v)
+	// The driver applies the shorthand only when its value is non-empty, and
+	// an empty alias hides the key (see driverKey), so then it sets nothing.
+	if driverKey(q, "_foreign_keys", "_fk") != "" {
+		for _, k := range []string{"_fk", "_foreign_keys"} {
+			for _, v := range q[k] {
+				set(v)
+			}
 		}
 	}
 	for _, p := range q["_pragma"] {
@@ -474,6 +585,21 @@ func (d *DB) ReadTransactionContext(ctx context.Context, fn func(tx *Tx) error) 
 	return d.transaction(ctx, &sql.TxOptions{ReadOnly: true}, fn)
 }
 
+// takeWriteTurn waits, on SQLite, until no other write of this handle is in
+// progress, or until ctx ends, and returns the function that gives the turn
+// up. On Postgres it returns at once.
+func (d *DB) takeWriteTurn(ctx context.Context) (release func(), err error) {
+	if d.writeSlot == nil {
+		return func() {}, nil
+	}
+	select {
+	case d.writeSlot <- struct{}{}:
+		return func() { <-d.writeSlot }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func (d *DB) transaction(ctx context.Context, opts *sql.TxOptions, fn func(tx *Tx) error) error {
 	// SQLite lets one transaction write at a time, and write transactions
 	// begin IMMEDIATE (see sqliteDSN), so each one waits at BEGIN
@@ -488,15 +614,15 @@ func (d *DB) transaction(ctx context.Context, opts *sql.TxOptions, fn func(tx *T
 	// the order they arrive and for as long as ctx allows, so BEGIN waits
 	// only for other processes, such as git hooks, for which busy_timeout
 	// still applies. Read-only transactions begin deferred and do not
-	// take a turn. A write transaction must not start another one from fn:
-	// it would wait for its own turn until ctx ends.
-	if d.writeSlot != nil && (opts == nil || !opts.ReadOnly) {
-		select {
-		case d.writeSlot <- struct{}{}:
-		case <-ctx.Done():
-			return fmt.Errorf("begin transaction: %w", ctx.Err())
+	// take a turn. A write transaction must not start another one from fn,
+	// nor run a write on the pool (see DB): it would wait for its own turn
+	// until ctx ends.
+	if opts == nil || !opts.ReadOnly {
+		release, err := d.takeWriteTurn(ctx)
+		if err != nil {
+			return fmt.Errorf("begin transaction: %w", err)
 		}
-		defer func() { <-d.writeSlot }()
+		defer release()
 	}
 
 	// On Postgres every transaction runs in READ COMMITTED, whatever the

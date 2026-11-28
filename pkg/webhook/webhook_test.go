@@ -555,7 +555,8 @@ func waitingForWriteTurn() bool {
 	for _, g := range strings.Split(string(buf), "\n\n") {
 		header, frames, _ := strings.Cut(g, "\n")
 		if strings.Contains(header, "[select") &&
-			strings.HasPrefix(frames, "github.com/charmbracelet/soft-serve/pkg/db.(*DB).transaction(") &&
+			strings.HasPrefix(frames, "github.com/charmbracelet/soft-serve/pkg/db.(*DB).takeWriteTurn(") &&
+			strings.Contains(frames, "github.com/charmbracelet/soft-serve/pkg/db.(*DB).transaction(") &&
 			strings.Contains(frames, "github.com/charmbracelet/soft-serve/pkg/webhook.(*Sender).recordDelivery(") {
 			return true
 		}

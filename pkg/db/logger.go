@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 
 	"charm.land/log/v2"
@@ -34,23 +36,62 @@ func mapError(l *log.Logger, err error) error {
 	return err
 }
 
+// writingQuery matches a statement that writes: one that starts with INSERT,
+// UPDATE, DELETE or REPLACE, or has a RETURNING clause or a data-changing
+// statement in a WITH. A read that merely contains one of these as text, as
+// in a string, matches too, and then only takes a turn it did not need.
+var writingQuery = regexp.MustCompile(`(?is)^\s*(insert|update|delete|replace)\b|\b(insert|update|delete|returning)\b`)
+
+// writeTurn takes, on SQLite, the turn of a statement that writes when
+// write is set, so it queues with the write transactions (see DB); the
+// returned function gives the turn up.
+func (d *DB) writeTurn(ctx context.Context, write bool) (func(), error) {
+	if !write {
+		return func() {}, nil
+	}
+	release, err := d.takeWriteTurn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("wait for the write turn: %w", err)
+	}
+	return release, nil
+}
+
 // SelectContext wraps sqlx.SelectContext: it logs the query and the
-// number of its arguments, and maps the error with WrapError.
+// number of its arguments, and maps the error with WrapError. On SQLite a
+// query that writes takes the write turn (see DB).
 func (d *DB) SelectContext(ctx context.Context, dest interface{}, query string, args ...interface{}) error {
+	release, err := d.writeTurn(ctx, d.writeSlot != nil && writingQuery.MatchString(query))
+	if err != nil {
+		return err
+	}
+	defer release()
 	trace(d.logger, query, args...)
 	return mapError(d.errLog, d.x.SelectContext(ctx, dest, query, args...))
 }
 
 // GetContext wraps sqlx.GetContext: it logs the query and the
-// number of its arguments, and maps the error with WrapError.
+// number of its arguments, and maps the error with WrapError. On SQLite a
+// query that writes, such as an INSERT with RETURNING, takes the write turn
+// (see DB).
 func (d *DB) GetContext(ctx context.Context, dest interface{}, query string, args ...interface{}) error {
+	release, err := d.writeTurn(ctx, d.writeSlot != nil && writingQuery.MatchString(query))
+	if err != nil {
+		return err
+	}
+	defer release()
 	trace(d.logger, query, args...)
 	return mapError(d.errLog, d.x.GetContext(ctx, dest, query, args...))
 }
 
 // ExecContext wraps sqlx.ExecContext: it logs the query and the
-// number of its arguments, and maps the error with WrapError.
+// number of its arguments, and maps the error with WrapError. On SQLite it
+// takes the write turn (see DB).
 func (d *DB) ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
+	release, err := d.writeTurn(ctx, d.writeSlot != nil)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	trace(d.logger, query, args...)
 	res, err := d.x.ExecContext(ctx, query, args...)
 	return res, mapError(d.errLog, err)
