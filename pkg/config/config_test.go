@@ -1834,18 +1834,19 @@ func TestHTTPLimitsRejectNegative(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		set  func(*HTTPConfig)
+		hint string
 	}{
-		{"http.max_timeout", func(c *HTTPConfig) { c.MaxTimeout = -1 }},
-		{"http.idle_timeout", func(c *HTTPConfig) { c.IdleTimeout = -1 }},
-		{"http.max_connections", func(c *HTTPConfig) { c.MaxConnections = -1 }},
-		{"http.max_connections_per_ip", func(c *HTTPConfig) { c.MaxConnectionsPerIP = -1 }},
+		{"http.max_timeout", func(c *HTTPConfig) { c.MaxTimeout = -1 }, "use 0 for no timeout"},
+		{"http.idle_timeout", func(c *HTTPConfig) { c.IdleTimeout = -1 }, "use 0 for no timeout"},
+		{"http.max_connections", func(c *HTTPConfig) { c.MaxConnections = -1 }, "use 0 for no limit"},
+		{"http.max_connections_per_ip", func(c *HTTPConfig) { c.MaxConnectionsPerIP = -1 }, "use 0 for no limit"},
 	} {
 		cfg := DefaultConfig()
 		cfg.DataPath = t.TempDir()
 		tc.set(&cfg.HTTP)
 		err := cfg.Validate()
-		if err == nil || !strings.Contains(err.Error(), tc.name) {
-			t.Errorf("%s: Validate() = %v, want an error naming it", tc.name, err)
+		if err == nil || !strings.Contains(err.Error(), tc.name) || !strings.Contains(err.Error(), tc.hint) {
+			t.Errorf("%s: Validate() = %v, want an error naming it, with %q", tc.name, err, tc.hint)
 		}
 	}
 }
