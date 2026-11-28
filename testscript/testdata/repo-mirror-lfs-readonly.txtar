@@ -38,9 +38,12 @@ curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: applicat
 stdout '"path":"old.bin"'
 soft repo mirror mirror true
 
-# SSH: no upload token and no upload session writes; download still works
-! soft git-lfs-authenticate mirror upload
-stderr 'repository is a mirror'
+# SSH: git-lfs-authenticate still issues an upload token, as stock git-lfs
+# uses it for unlock too; the HTTP routes refuse each write. git-lfs-transfer
+# download still works
+soft git-lfs-authenticate mirror upload
+stdout 'Authorization'
+cp stdout authfile
 soft git-lfs-authenticate mirror download
 stdout 'Authorization'
 soft git-lfs-transfer mirror download
@@ -56,13 +59,24 @@ stdout 'repository is a mirror'
 curl -XPUT -H 'Content-Type: application/octet-stream' -d 'foo' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/objects/basic/2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
 stdout 'repository is a mirror'
 
-# reads and removing the earlier lock still work
+# reads still work
 curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"operation":"download","objects":[{"oid":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","size":3}]}' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/objects/batch
 ! stdout 'repository is a mirror'
 curl -H 'Accept: application/vnd.git-lfs+json' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/locks
 stdout 'old.bin'
-curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{}' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/locks/1/unlock
-stdout '"path":"old.bin"'
+
+# the upload token from git-lfs-authenticate opens no write either, but it
+# removes the earlier lock, as git lfs unlock needs
+[exec:sed] exec sed -n 's/.*Bearer \([^"]*\)".*/\1/p' authfile
+[exec:sed] cp stdout bearerfile
+[exec:sed] envfile BEARER=bearerfile
+[exec:sed] curl -XPOST -H 'Authorization: Bearer '$BEARER -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"operation":"upload","objects":[{"oid":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","size":3}]}' http://127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/objects/batch
+[exec:sed] stdout 'repository is a mirror'
+[exec:sed] curl -XPOST -H 'Authorization: Bearer '$BEARER -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{}' http://127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/locks/1/unlock
+[exec:sed] stdout '"path":"old.bin"'
+
+[!exec:sed] curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{}' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/locks/1/unlock
+[!exec:sed] stdout '"path":"old.bin"'
 curl -H 'Accept: application/vnd.git-lfs+json' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/locks
 ! stdout 'old.bin'
 
