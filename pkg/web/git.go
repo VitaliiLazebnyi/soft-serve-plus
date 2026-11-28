@@ -127,7 +127,7 @@ func (g gitRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	g.server.limits.serve(w, r, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	g.server.limits.serve(w, r, g.lfs, g.server.logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.server.withAccess(g, w, r)
 	}))
 }
