@@ -2684,7 +2684,7 @@ func TestStashPatchKeepsStyling(t *testing.T) {
 	s := NewStash(c)
 	s.SetSize(120, 40)
 	s.Update(StashListMsg{stashes: []*gitm.Stash{{Message: "stash title"}}})
-	updateRendered(s, StashPatchMsg{Diff: diff})
+	updateRendered(s, StashPatchMsg{Diff: diff, patch: s.patch})
 	out := s.vp.View()
 	for _, want := range []string{
 		c.Styles.Stash.Title.Render("stash title"),

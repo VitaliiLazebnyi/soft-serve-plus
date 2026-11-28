@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/soft-serve/pkg/config"
 	"github.com/charmbracelet/soft-serve/pkg/ui/common"
 	"github.com/charmbracelet/soft-serve/pkg/ui/components/code"
+	"github.com/charmbracelet/soft-serve/pkg/ui/components/selector"
 	"github.com/charmbracelet/soft-serve/pkg/ui/syntax"
 	"github.com/charmbracelet/soft-serve/pkg/ui/uitest"
 	"github.com/charmbracelet/x/ansi"
@@ -591,4 +592,63 @@ func helpHasDesc(groups [][]key.Binding, desc string) bool {
 		}
 	}
 	return false
+}
+
+// The blame is formatted by the command that loads it; Update only hands the
+// finished note to the code view, so a large file does not freeze the session.
+func TestFilesBlameNoteBuiltByCommand(t *testing.T) {
+	t.Parallel()
+	repo, ref := cmdTestRepo(t)
+	f := NewFiles(cmdTestCommon(t))
+	f.SetSize(80, 40)
+	f.Update(OpenedMsg(repo))
+	items := findMsg[FileItemsMsg](t, runCmd(f.Update(RefMsg{Ref: ref})))
+	f.Update(items)
+	cmd := f.Update(selector.SelectMsg{IdentifiableItem: items.items[0]})
+	cmd = f.Update(findMsg[FileContentMsg](t, runCmd(cmd)))
+	for _, m := range runCmd(cmd) {
+		f.Update(m)
+	}
+
+	cmd = f.Update(tea.KeyPressMsg{Code: 'b', Text: "b"})
+	blame := findMsg[FileBlameMsg](t, runCmd(cmd))
+	if !strings.Contains(blame.note, "first") {
+		t.Fatalf("blame note = %q, want the commit summary in it", blame.note)
+	}
+
+	// An empty blame would format to nothing: the note shown is the
+	// message's, so Update did not format the blame itself.
+	cmd = f.Update(FileBlameMsg{blame: &git.Blame{}, note: "SENTINEL-NOTE", load: f.load, gen: f.gen})
+	for _, m := range runCmd(cmd) {
+		f.Update(m)
+	}
+	if !strings.Contains(f.code.View(), "SENTINEL-NOTE") {
+		t.Errorf("view = %q, want the message's note", f.code.View())
+	}
+}
+
+// A blame requested before the user left the file, or changed the ref, is
+// dropped, and its note is not shown.
+func TestFilesStaleBlameNoteDropped(t *testing.T) {
+	t.Parallel()
+	repo, ref := cmdTestRepo(t)
+	f := NewFiles(cmdTestCommon(t))
+	f.SetSize(80, 40)
+	f.Update(OpenedMsg(repo))
+	items := findMsg[FileItemsMsg](t, runCmd(f.Update(RefMsg{Ref: ref})))
+	f.Update(items)
+	cmd := f.Update(selector.SelectMsg{IdentifiableItem: items.items[0]})
+	f.Update(findMsg[FileContentMsg](t, runCmd(cmd)))
+
+	cmd = f.Update(tea.KeyPressMsg{Code: 'b', Text: "b"})
+	blame := findMsg[FileBlameMsg](t, runCmd(cmd))
+	// The ref changes before the result is delivered.
+	f.Update(RefMsg{Ref: ref})
+	f.Update(blame)
+	if f.currentBlame != nil || f.activeView == filesViewContent {
+		t.Fatalf("a stale blame was applied: blame %v, view %v", f.currentBlame, f.activeView)
+	}
+	if strings.Contains(f.code.View(), "first") {
+		t.Error("the stale blame note is shown")
+	}
 }
