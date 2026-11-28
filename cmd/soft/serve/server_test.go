@@ -1485,3 +1485,40 @@ func TestStatsServer(t *testing.T) {
 		t.Errorf("Serve() after Shutdown = %v, want %v", err, http.ErrServerClosed)
 	}
 }
+
+// A Shutdown that runs while Start is starting leaves the scheduler stopped:
+// Start starts it under the lock its closed check holds, and Shutdown takes
+// that lock first, so the scheduler is stopped after it started, never
+// started after Shutdown stopped it. The test makes Start wait, past its
+// closed check, for Shutdown to finish; with the lock held Shutdown cannot,
+// and the wait times out.
+func TestShutdownDuringStartLeavesCronStopped(t *testing.T) {
+	s := newStartTestServer(t, loopbackAddr(), loopbackAddr(), loopbackAddr(), loopbackAddr())
+	var ran atomic.Int64
+	if err := s.Cron.AddFunc("probe", "@every 1s", func() { ran.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	reached, shutDown := make(chan struct{}), make(chan struct{})
+	s.beforeCronStart = func() {
+		close(reached)
+		select {
+		case <-shutDown:
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	started := startAsync(s)
+	<-reached
+	if err := s.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	close(shutDown)
+	if err := waitStart(t, started, "Start after Shutdown"); err != nil {
+		t.Fatal(err)
+	}
+	// The scheduler ticks every second; a restarted one would have run
+	// the probe by now.
+	time.Sleep(2500 * time.Millisecond)
+	if n := ran.Load(); n != 0 {
+		t.Errorf("the scheduler ran a job %d times after Shutdown", n)
+	}
+}
