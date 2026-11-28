@@ -489,14 +489,46 @@ func (s *server) serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request, g
 
 	defer r.Body.Close() //nolint: errcheck
 
+	// The declared size is the content length. net/http has already rejected
+	// an invalid Content-Length header; -1 means the length is unknown, as
+	// with a chunked body, and the object cannot be checked against it. It is
+	// refused before anything is read, whether or not the object is stored.
+	size := r.ContentLength
+	if size < 0 {
+		logger.Info("missing content length", "oid", oid)
+		renderJSON(w, gr.logger, http.StatusLengthRequired, lfs.ErrorResponse{
+			Message: "content length required",
+		})
+		return
+	}
+
 	// NOTE: Git LFS client will retry uploading the same object if there was a
 	// partial error, so we need to skip existing objects. The object exists
 	// only if it is recorded and its file is in place: a recorded object
-	// whose file is gone or damaged is stored again, which restores it.
+	// whose file is gone or damaged is stored again, which restores it. The
+	// check is a stat, as in the batch API, not a read of the stored file.
 	if obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), oid); err == nil {
-		if lfs.HasObject(strg, oid, obj.Size) {
-			// Object exists, skip request
-			io.Copy(io.Discard, r.Body) //nolint: errcheck
+		// The oid fixes the object's content, so a body of another length
+		// cannot be it. Say so without reading the body or the stored file.
+		if size != obj.Size {
+			logger.Info("object size mismatch", "oid", oid, "size", size, "stored", obj.Size)
+			renderJSON(w, gr.logger, http.StatusUnprocessableEntity, lfs.ErrorResponse{
+				Message: "object size does not match content length",
+			})
+			return
+		}
+		present, err := lfsObjectPresent(strg, obj, true, lfs.Pointer{Oid: oid, Size: size})
+		if err != nil {
+			logger.Error("error checking object", "oid", oid, "err", err)
+			renderJSON(w, gr.logger, http.StatusInternalServerError, lfs.ErrorResponse{
+				Message: "internal server error",
+			})
+			return
+		}
+		if present {
+			// Object exists, skip request. The body is as long as the stored
+			// object, so reading it out is bounded by that.
+			io.Copy(io.Discard, io.LimitReader(r.Body, size)) //nolint: errcheck
 			renderStatus(w, http.StatusOK)
 			return
 		}
@@ -504,18 +536,6 @@ func (s *server) serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request, g
 		logger.Error("error getting object", "oid", oid, "err", err)
 		renderJSON(w, gr.logger, http.StatusInternalServerError, lfs.ErrorResponse{
 			Message: "internal server error",
-		})
-		return
-	}
-
-	// The declared size is the content length. net/http has already rejected
-	// an invalid Content-Length header; -1 means the length is unknown, as
-	// with a chunked body, and the object cannot be checked against it.
-	size := r.ContentLength
-	if size < 0 {
-		logger.Info("missing content length", "oid", oid)
-		renderJSON(w, gr.logger, http.StatusLengthRequired, lfs.ErrorResponse{
-			Message: "content length required",
 		})
 		return
 	}

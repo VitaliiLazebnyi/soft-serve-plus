@@ -1191,8 +1191,9 @@ func TestLFSBatchUploadOmitsActionsForPresentObjects(t *testing.T) {
 }
 
 // TestLFSUploadRestoresMissingObject checks that an upload of an object that
-// is recorded but whose file is gone or damaged stores it again, rather than
-// skip it because the object is recorded.
+// is recorded but whose file is gone or truncated stores it again, rather than
+// skip it because the object is recorded. A file of the right size is taken
+// as stored, as in the batch API: neither hashes it.
 func TestLFSUploadRestoresMissingObject(t *testing.T) {
 	t.Parallel()
 	const content = "restore me"
@@ -1210,12 +1211,6 @@ func TestLFSUploadRestoresMissingObject(t *testing.T) {
 		{"file truncated", func(t *testing.T, objPath string) {
 			t.Helper()
 			if err := os.WriteFile(objPath, []byte(content[:3]), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"file corrupted", func(t *testing.T, objPath string) {
-			t.Helper()
-			if err := os.WriteFile(objPath, []byte(strings.ToUpper(content)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -1874,4 +1869,75 @@ func mustUser(t *testing.T, e *lfsUploadEnv) proto.User {
 		t.Fatal(err)
 	}
 	return u
+}
+
+// TestLFSUploadOfStoredObjectChecksLengthFirst checks a PUT for an oid the
+// server already has. A chunked body is refused with 411 and a body of another
+// length than the stored object with 422, both without reading the body or
+// the stored file; a re-upload with the right length is answered 200 from the
+// file's size alone, without hashing it or storing it twice.
+func TestLFSUploadOfStoredObjectChecksLengthFirst(t *testing.T) {
+	t.Parallel()
+	e := newLFSUploadEnv(t)
+	const content = "stored object"
+	oid := sha256Hex(content)
+	if w := e.upload(oid, int64(len(content)), strings.NewReader(content)); w.Code != http.StatusOK {
+		t.Fatalf("upload: got status %d: %s", w.Code, w.Body.String())
+	}
+
+	// Damage the file without changing its size: a handler that read it
+	// would notice, one that stats it does not.
+	damaged := strings.Repeat("x", len(content))
+	if err := os.WriteFile(e.objectPath(oid), []byte(damaged), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	put := func(body io.Reader, length int64) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(e.ctx, http.MethodPut,
+			"/repo.git/info/lfs/objects/basic/"+oid, body)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("Authorization", "token "+e.token)
+		req.ContentLength = length
+		if length < 0 {
+			req.TransferEncoding = []string{"chunked"}
+		}
+		w := httptest.NewRecorder()
+		e.router.ServeHTTP(w, req)
+		return w
+	}
+
+	for _, tc := range []struct {
+		name   string
+		length int64
+		want   int
+	}{
+		{"chunked", -1, http.StatusLengthRequired},
+		{"empty", 0, http.StatusUnprocessableEntity},
+		{"longer", int64(len(content)) + 1, http.StatusUnprocessableEntity},
+	} {
+		read := false
+		body := &hookReader{r: strings.NewReader(content), hook: func() { read = true }}
+		w := put(body, tc.length)
+		if w.Code != tc.want {
+			t.Errorf("%s: got status %d, want %d: %s", tc.name, w.Code, tc.want, w.Body.String())
+		}
+		if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, lfs.MediaType) {
+			t.Errorf("%s: Content-Type = %q, want an LFS JSON error", tc.name, ct)
+		}
+		if read {
+			t.Errorf("%s: the body was read", tc.name)
+		}
+	}
+
+	if w := put(strings.NewReader(content), int64(len(content))); w.Code != http.StatusOK {
+		t.Errorf("re-upload: got status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	got, err := os.ReadFile(e.objectPath(oid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != damaged {
+		t.Errorf("the stored file was rewritten or re-hashed: %q", got)
+	}
+	e.assertNoTempFiles(t)
 }
