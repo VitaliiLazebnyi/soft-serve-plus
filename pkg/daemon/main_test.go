@@ -28,6 +28,10 @@ func TestMain(m *testing.M) {
 // daemon down again. It is separate from TestMain so that its deferred
 // cleanup runs before os.Exit.
 func runTests(m *testing.M) int {
+	// Keep the git commands the tests and the daemon run from reading the
+	// host's system and global configuration.
+	_ = os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	_ = os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	tmp, err := os.MkdirTemp("", "soft-serve-test")
 	if err != nil {
 		log.Fatal(err)
