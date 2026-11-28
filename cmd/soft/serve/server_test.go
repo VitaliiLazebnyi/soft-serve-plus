@@ -614,41 +614,46 @@ func TestStartFailsWithNoServerEnabled(t *testing.T) {
 // its Shutdown ran.
 func TestShutdownRightAfterStart(t *testing.T) {
 	for i := range 50 {
-		addrs := []string{loopbackAddr(), loopbackAddr(), loopbackAddr(), loopbackAddr()}
-		s := newStartTestServer(t, addrs[0], addrs[1], addrs[2], addrs[3])
-		errc := startAsync(s)
+		// A subtest per run, so the database and the server of a run are
+		// released when it ends: on one test's cleanup the runs would hold
+		// fifty databases, and their connections, open at once.
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			addrs := []string{loopbackAddr(), loopbackAddr(), loopbackAddr(), loopbackAddr()}
+			s := newStartTestServer(t, addrs[0], addrs[1], addrs[2], addrs[3])
+			errc := startAsync(s)
 
-		deadline := time.Now().Add(time.Minute)
-		for {
-			s.mu.Lock()
-			bound := s.listeners != nil
-			s.mu.Unlock()
-			if bound {
-				break
+			deadline := time.Now().Add(time.Minute)
+			for {
+				s.mu.Lock()
+				bound := s.listeners != nil
+				s.mu.Unlock()
+				if bound {
+					break
+				}
+				select {
+				case err := <-errc:
+					t.Fatalf("run %d: Start returned %v before binding its listeners", i, err)
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("run %d: Start did not bind its listeners", i)
+				}
+				runtime.Gosched()
 			}
-			select {
-			case err := <-errc:
-				t.Fatalf("run %d: Start returned %v before binding its listeners", i, err)
-			default:
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("run %d: Start did not bind its listeners", i)
-			}
-			runtime.Gosched()
-		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		err := s.Shutdown(ctx)
-		cancel()
-		if err != nil {
-			t.Fatalf("run %d: Shutdown: %v", i, err)
-		}
-		if err := waitStart(t, errc, "after Shutdown"); err != nil {
-			t.Fatalf("run %d: Start returned %v after Shutdown, want nil", i, err)
-		}
-		for _, addr := range addrs {
-			requireBindable(t, addr)
-		}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			err := s.Shutdown(ctx)
+			cancel()
+			if err != nil {
+				t.Fatalf("run %d: Shutdown: %v", i, err)
+			}
+			if err := waitStart(t, errc, "after Shutdown"); err != nil {
+				t.Fatalf("run %d: Start returned %v after Shutdown, want nil", i, err)
+			}
+			for _, addr := range addrs {
+				requireBindable(t, addr)
+			}
+		})
 	}
 }
 
