@@ -4,10 +4,13 @@ package backend
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/soft-serve/pkg/proto"
 )
 
 // fakeChattyGit stands in for a git clone whose remote writes megabytes of
@@ -90,6 +93,44 @@ func TestCloneImportCutURLKeepsNoToken(t *testing.T) {
 					t.Errorf("error keeps part of the token: %q", err.Error())
 				}
 			})
+		}
+	}
+}
+
+// An import's clone runs the new repository's own hooks, so a hook of an
+// operator's core.hooksPath cannot abort it.
+func TestCloneImportIgnoresOperatorHooks(t *testing.T) {
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{
+			"-c", "user.email=t@example.com", "-c", "user.name=T",
+		}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	src := t.TempDir()
+	git(src, "init", "-q")
+	git(src, "commit", "-q", "--allow-empty", "-m", "first")
+
+	hooks := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+	t.Setenv("GIT_CONFIG_VALUE_0", hooks)
+
+	for _, mirror := range []bool{false, true} {
+		dst := filepath.Join(t.TempDir(), "dst.git")
+		err := cloneImport(t.Context(), importSpec{
+			remote: src,
+			path:   dst,
+			opts:   proto.RepositoryOptions{Mirror: mirror},
+		})
+		if err != nil {
+			t.Errorf("cloneImport (mirror %v): %v", mirror, err)
 		}
 	}
 }
