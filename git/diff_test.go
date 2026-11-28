@@ -766,23 +766,38 @@ func TestDiffIgnoresOutputConfig(t *testing.T) {
 	if err := os.WriteFile(ext, []byte("#!/bin/sh\necho GARBAGE\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// A system config that GIT_CONFIG_NOSYSTEM must keep out.
-	// GIT_CONFIG_SYSTEM points git at it for this test only. diff.noprefix
-	// drops the a/ and b/ prefixes the parser needs (it panics without
-	// them), and no command-line flag we pass undoes it, so only
-	// GIT_CONFIG_NOSYSTEM keeps the system subtest passing. Forced color is
-	// there too, although --no-color also covers it.
-	sysConfig := filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(sysConfig, []byte("[diff]\n\tnoprefix = true\n[color]\n\tui = always\n\tdiff = always\n"), 0o600); err != nil {
-		t.Fatal(err)
+	// A system and a global config that the diff commands must keep out.
+	// GIT_CONFIG_SYSTEM and GIT_CONFIG_GLOBAL point git at them for this
+	// test only, and the test binary's own GIT_CONFIG_NOSYSTEM=1 is undone,
+	// so only the variables the diff commands set themselves keep the
+	// configs out. Each names an attributes file that marks f.txt as not
+	// diffable, which turns the patch into "Binary files differ" and which
+	// the plumbing diff commands do read, unlike diff.noprefix. Forced color
+	// is there too, although --no-color also covers it.
+	sysAttrs := filepath.Join(dir, "sys-attributes")
+	globalAttrs := filepath.Join(dir, "global-attributes")
+	for _, f := range []string{sysAttrs, globalAttrs} {
+		if err := os.WriteFile(f, []byte("f.txt -diff\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sysConfig := filepath.Join(dir, "system-gitconfig")
+	globalConfig := filepath.Join(dir, "global-gitconfig")
+	for f, attrs := range map[string]string{sysConfig: sysAttrs, globalConfig: globalAttrs} {
+		cfg := "[core]\n\tattributesFile = " + attrs + "\n[color]\n\tui = always\n\tdiff = always\n"
+		if err := os.WriteFile(f, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("GIT_CONFIG_SYSTEM", sysConfig)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
+	t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
 
 	run := func(args ...string) {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = repoPath
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v failed: %v\n%s", args, err, out)
 		}
@@ -853,11 +868,64 @@ func TestDiffIgnoresOutputConfig(t *testing.T) {
 		})
 	}
 
-	// diff.noprefix and color from the system config only.
+	// The attributes file and color from the system and global config only.
 	t.Run("system", checkAll)
 	// An external diff driver and forced color from the repository's config,
 	// which is always read and so is covered by the command-line flags.
 	run("config", "diff.external", ext)
 	run("config", "color.ui", "always")
 	t.Run("repository", checkAll)
+}
+
+// TestPlainCommandIgnoresConfig checks that the git commands Patch runs to
+// size the changed blobs set GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM
+// themselves. Neither changes their output, so a git wrapper on PATH logs
+// what the child sees, with the test binary's own values undone.
+func TestPlainCommandIgnoresConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the git wrapper is a shell script")
+	}
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newDiffRepo(t)
+	r.put("a.txt", "one\n")
+	r.commit("root")
+	r.put("a.txt", "two\n")
+	c := r.commit("change")
+	repo := r.open()
+
+	bin := t.TempDir()
+	logFile := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$GIT_CONFIG_GLOBAL\" \"$GIT_CONFIG_NOSYSTEM\" \"$*\" >> '" + logFile + "'\nexec '" + gitPath + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(bin, "global-gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
+
+	if _, err := repo.Patch(c); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen int
+	for line := range strings.Lines(string(b)) {
+		parts := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 3)
+		global, nosystem, args := parts[0], parts[1], parts[2]
+		if !strings.HasPrefix(args, "diff-tree -r --raw") && !strings.HasPrefix(args, "cat-file --batch-check") {
+			continue
+		}
+		seen++
+		if global != os.DevNull || nosystem != "1" {
+			t.Errorf("git %s ran with GIT_CONFIG_GLOBAL=%q GIT_CONFIG_NOSYSTEM=%q, want %q and 1", args, global, nosystem, os.DevNull)
+		}
+	}
+	if seen != 2 {
+		t.Errorf("saw %d sizing commands, want 2:\n%s", seen, b)
+	}
 }
