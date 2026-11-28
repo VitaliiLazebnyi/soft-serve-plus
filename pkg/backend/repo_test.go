@@ -1288,6 +1288,31 @@ func TestRecordMirrorSyncLastModifiedFollowsRename(t *testing.T) {
 	}
 }
 
+// An import stopped right after its clone removes the directories it
+// created for a nested name, as one that failed does.
+func TestStoppedImportLeavesNoEmptyGroupDirectory(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx, cancel := context.WithCancel(asAdmin(t, be, backendTestContext(be, cfg)))
+	defer cancel()
+
+	src := t.TempDir()
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "--bare", "--quiet", src).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	imp := importSpec{name: "grp/new", path: be.repoPath("grp/new"), remote: src, logRemote: src}
+	if err := claimRepoPath(imp.path); err != nil {
+		t.Fatal(err)
+	}
+	be.afterImportClone = cancel
+	if _, err := be.importRepository(ctx, defaultAdmin(t, be), imp); !errors.Is(err, context.Canceled) {
+		t.Fatalf("importRepository = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.DataPath, "repos", "grp")); !os.IsNotExist(err) {
+		t.Errorf("the group directory is left behind: %v", err)
+	}
+}
+
 // An empty import, or a sync of an empty mirror, has no commit to record:
 // it is not a failure to warn about.
 func TestEmptyImportRecordsNoLastModified(t *testing.T) {

@@ -700,10 +700,13 @@ func (d *Backend) importRepository(ctx context.Context, user proto.User, imp imp
 		return nil, err
 	}
 
+	if d.afterImportClone != nil {
+		d.afterImportClone()
+	}
 	// An import stopped while the clone finished is not registered.
 	if err := ctx.Err(); err != nil {
 		d.logger.Error("import stopped after clone", "err", err, "name", imp.name)
-		if rerr := os.RemoveAll(imp.path); rerr != nil {
+		if rerr := d.removeRepoDir(imp.path); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 		return nil, err
