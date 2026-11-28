@@ -207,7 +207,7 @@ func TestHookErrorsDoNotReachTheClient(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(dataPath, "hooks"), 0o750); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dataPath, "hooks", "pre-receive"), []byte(tc.script), 0o700); err != nil { //nolint:gosec // the hook has to be executable
+			if err := os.WriteFile(filepath.Join(dataPath, "hooks", "pre-receive"), []byte(tc.script), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			var out bytes.Buffer

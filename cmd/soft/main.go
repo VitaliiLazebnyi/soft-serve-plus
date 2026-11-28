@@ -205,7 +205,7 @@ func reportHookError(err error) {
 		return
 	}
 	log.Error("hook: failed", "err", err)
-	fmt.Fprintln(rootCmd.ErrOrStderr(), errHookInternal)
+	_, _ = fmt.Fprintln(rootCmd.ErrOrStderr(), errHookInternal)
 }
 
 // loadServerConfig is the cmd.Loader of serve and admin's subcommands: it
