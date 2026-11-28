@@ -108,6 +108,7 @@ func serveWithSignals(ctx context.Context, env *cmd.Env, syncHooks bool, sigs *s
 	testStop := make(chan struct{})
 	s.HTTPServer.Server.Handler = withTestStop(s.HTTPServer.Server.Handler, testStop)
 
+	s.logger.Debug("start-up steps done, starting the servers")
 	started := make(chan error, 1)
 	go func(ctx context.Context) {
 		started <- s.Start(ctx)
