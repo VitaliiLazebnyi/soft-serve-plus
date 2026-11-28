@@ -804,6 +804,21 @@ func TestSqliteDSN(t *testing.T) {
 		// Any of a repeated mode or immutable counts.
 		"file:soft-serve.db?mode=rw&mode=ro":         "file:soft-serve.db?mode=rw&mode=ro&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate",
 		"file:soft-serve.db?immutable=0&immutable=1": "file:soft-serve.db?immutable=0&immutable=1&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate",
+		// An empty _txlock is ignored by the driver, and while it comes
+		// first so is any later one: it is dropped, so the added one counts.
+		"soft-serve.db?_txlock=":                   "soft-serve.db?" + added,
+		"soft-serve.db?_txlock":                    "soft-serve.db?" + added,
+		"soft-serve.db?_txlock=&_txlock=deferred":  "soft-serve.db?_txlock=deferred&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)",
+		"soft-serve.db?_txlock=deferred&_txlock=":  "soft-serve.db?_txlock=deferred&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)",
+		"soft-serve.db?%5Ftxlock=&mode=rwc":        "soft-serve.db?mode=rwc&" + added,
+		"soft-serve.db?_busy_timeout=100&_txlock=": "soft-serve.db?_busy_timeout=100&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_txlock=immediate",
+		"soft-serve.db?_txlock=EXCLUSIVE":          "soft-serve.db?_txlock=EXCLUSIVE&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)",
+		// The driver reads keys as written, so another case is not _txlock.
+		"soft-serve.db?_TXLOCK=deferred": "soft-serve.db?_TXLOCK=deferred&" + added,
+		// An empty foreign-keys shorthand applies nothing, and an empty
+		// alias hides the key in front of it.
+		"soft-serve.db?_fk=":                   "soft-serve.db?_fk=&" + added,
+		"soft-serve.db?_foreign_keys=off&_fk=": "soft-serve.db?_foreign_keys=off&_fk=&" + added,
 		// Starting with "?", the whole string is a file name to the driver.
 		"?odd": "?odd",
 	} {
@@ -1156,5 +1171,43 @@ func TestOpenSqliteReadOnlyKeepsJournalMode(t *testing.T) {
 			t.Errorf("%s: journal mode %q, %v; want delete", q, m, err)
 		}
 		ro.Close() //nolint:errcheck
+	}
+}
+
+// A data source with an empty _txlock still begins write transactions
+// IMMEDIATE: the driver ignores the empty setting, so the one the server adds
+// has to be the first. A DEFERRED transaction would begin while another
+// connection holds the write lock; an IMMEDIATE one waits for it, and here
+// gives up after the busy timeout.
+func TestOpenEmptyTxlockBeginsImmediate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := filepath.Join(t.TempDir(), "test.db") + "?_txlock=&_pragma=busy_timeout(100)"
+	d, err := Open(ctx, "sqlite", dsn, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close() //nolint:errcheck
+	if _, err := d.ExecContext(ctx, "CREATE TABLE t (n INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := d.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close() //nolint:errcheck
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(ctx, "ROLLBACK") //nolint:errcheck
+
+	called := false
+	err = d.TransactionContext(ctx, func(*Tx) error {
+		called = true
+		return nil
+	})
+	if err == nil || called {
+		t.Errorf("write transaction while another connection holds the write lock: called = %v, err = %v; want it to fail at BEGIN", called, err)
 	}
 }

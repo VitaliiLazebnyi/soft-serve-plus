@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
@@ -217,17 +218,49 @@ func sqliteDSN(dsn string) (string, error) {
 	if !journal && !sqliteReadOnly(dsn, q) {
 		add = append(add, "_pragma=journal_mode(WAL)")
 	}
-	if !q.Has("_txlock") {
+	// The driver takes the first _txlock and ignores it when it is empty,
+	// so an empty one in front would also hide the one added below. Drop
+	// the empty ones; only then does a later value, or the added one, count.
+	if slices.Contains(q["_txlock"], "") {
+		dsn, q = dropEmptyKey(dsn, i, q, "_txlock")
+	}
+	if q.Get("_txlock") == "" {
 		add = append(add, "_txlock=immediate")
 	}
 	if len(add) == 0 {
 		return dsn, nil
 	}
-	sep := "?"
-	if i > 0 {
-		sep = "&"
+	sep := "&"
+	switch {
+	case !strings.Contains(dsn, "?"):
+		sep = "?"
+	case strings.HasSuffix(dsn, "?"):
+		sep = ""
 	}
 	return dsn + sep + strings.Join(add, "&"), nil
+}
+
+// dropEmptyKey returns dsn, whose query starts after the "?" at index i, and
+// its parsed query q without the parameters named key that have an empty
+// value.
+func dropEmptyKey(dsn string, i int, q url.Values, key string) (string, url.Values) {
+	var kept []string
+	for _, part := range strings.Split(dsn[i+1:], "&") {
+		k, v, _ := strings.Cut(part, "=")
+		if k, err := url.QueryUnescape(k); err == nil && k == key {
+			if v, err := url.QueryUnescape(v); err == nil && v == "" {
+				continue
+			}
+		}
+		kept = append(kept, part)
+	}
+	dsn = dsn[:i+1] + strings.Join(kept, "&")
+	q = maps.Clone(q)
+	q[key] = slices.DeleteFunc(slices.Clone(q[key]), func(v string) bool { return v == "" })
+	if len(q[key]) == 0 {
+		delete(q, key)
+	}
+	return dsn, q
 }
 
 // pragmaState is what a data source sets a boolean pragma to.
@@ -262,9 +295,13 @@ func sqlitePragmas(q url.Values) (fk pragmaState, busy, journal bool) {
 			fk = pragmaOff
 		}
 	}
-	for _, k := range []string{"_fk", "_foreign_keys"} {
-		for _, v := range q[k] {
-			set(v)
+	// The driver applies the shorthand only when its value is non-empty, and
+	// an empty alias hides the key (see driverKey), so then it sets nothing.
+	if driverKey(q, "_foreign_keys", "_fk") != "" {
+		for _, k := range []string{"_fk", "_foreign_keys"} {
+			for _, v := range q[k] {
+				set(v)
+			}
 		}
 	}
 	for _, p := range q["_pragma"] {
