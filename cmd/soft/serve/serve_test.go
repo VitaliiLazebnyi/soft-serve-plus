@@ -9,7 +9,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/charmbracelet/soft-serve/cmd"
@@ -337,3 +339,104 @@ func testLoad(cfg *config.Config) (cmd.Loader, func() bool) {
 	}
 	return load, closed.Load
 }
+
+// testSignals returns the channels of notifySignals without registering them
+// with the process, so a test sends the signals itself.
+func testSignals() *signals {
+	return &signals{term: make(chan os.Signal, 2), hup: make(chan os.Signal, 1)}
+}
+
+// A stop signal that has come, and the SIGHUPs, are taken between the
+// start-up steps: SIGHUP is ignored, with a debug line, and the stop is
+// reported once.
+func TestSignalsStopRequested(t *testing.T) {
+	var out strings.Builder
+	logger := log.New(&out)
+	logger.SetLevel(log.DebugLevel)
+	sigs := testSignals()
+	if sigs.stopRequested(logger) {
+		t.Fatal("a stop was requested with no signal")
+	}
+	sigs.hup <- syscall.SIGHUP
+	if sigs.stopRequested(logger) {
+		t.Fatal("SIGHUP asked for a stop")
+	}
+	if len(sigs.hup) != 0 || !strings.Contains(out.String(), "ignoring SIGHUP") {
+		t.Errorf("SIGHUP was not taken and logged: %d left, log %q", len(sigs.hup), out.String())
+	}
+	sigs.hup <- syscall.SIGHUP
+	sigs.term <- syscall.SIGTERM
+	if !sigs.stopRequested(logger) {
+		t.Fatal("SIGTERM did not ask for a stop")
+	}
+	if len(sigs.term) != 0 {
+		t.Errorf("%d stop signals left", len(sigs.term))
+	}
+}
+
+// A stop signal during the start-up leaves through the normal close path,
+// with no error: before the migrations when it is already there, and after
+// the migration step it came in.
+func TestServeStopsOnSignalWhileStarting(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// during, when set, sends the signal from the log line of the
+		// migration; otherwise it is there from the start.
+		during bool
+	}{{"before", false}, {"during migrations", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SOFT_SERVE_DATA_PATH", t.TempDir())
+			cfg := config.DefaultConfig()
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			cfg.SSH.ListenAddr = loopbackAddr()
+			cfg.Git.ListenAddr = loopbackAddr()
+			cfg.HTTP.ListenAddr = loopbackAddr()
+			cfg.Stats.ListenAddr = loopbackAddr()
+			sigs := testSignals()
+			sigs.hup <- syscall.SIGHUP
+			var closed atomic.Bool
+			var once sync.Once
+			load := func() (*config.Config, *log.Logger, func() error, error) {
+				w := writerFunc(func(p []byte) (int, error) {
+					if tc.during && strings.Contains(string(p), "running migration") {
+						once.Do(func() { sigs.term <- syscall.SIGTERM })
+					}
+					return len(p), nil
+				})
+				return cfg, log.New(w), func() error { closed.Store(true); return nil }, nil
+			}
+			if !tc.during {
+				sigs.term <- syscall.SIGTERM
+			}
+
+			env, err := cmd.OpenEnv(context.Background(), load, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := serveWithSignals(context.Background(), env, false, sigs); err != nil {
+				t.Fatalf("serve returned %v on a stop signal, want nil", err)
+			}
+			if err := env.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !closed.Load() {
+				t.Error("the log was left open")
+			}
+			// No server was started: its ports are free.
+			for _, addr := range []string{cfg.SSH.ListenAddr, cfg.HTTP.ListenAddr} {
+				l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
+				if err != nil {
+					t.Errorf("%s is taken: %v", addr, err)
+					continue
+				}
+				_ = l.Close()
+			}
+		})
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
