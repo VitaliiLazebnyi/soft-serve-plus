@@ -20,6 +20,8 @@ import (
 	"github.com/charmbracelet/soft-serve/pkg/config"
 	"github.com/charmbracelet/soft-serve/pkg/db"
 	"github.com/charmbracelet/soft-serve/pkg/db/migrate"
+	"github.com/charmbracelet/soft-serve/pkg/hooks"
+	"github.com/charmbracelet/soft-serve/pkg/proto"
 )
 
 // When the server fails to start, "soft serve" still shuts it down and
@@ -375,47 +377,39 @@ func TestSignalsStopRequested(t *testing.T) {
 }
 
 // A stop signal during the start-up leaves through the normal close path,
-// with no error: before the migrations when it is already there, and after
-// the migration step it came in.
+// with no error, before the next step runs and without the server ever
+// serving: whether it is there from the start or comes while a step runs,
+// which the log line of that step sends. A SIGHUP does not stop the start.
 func TestServeStopsOnSignalWhileStarting(t *testing.T) {
+	const (
+		migrating = "running migration"          // written by the migrations
+		built     = "cron job disabled"          // written by NewServer
+		hooksStep = "skipping the hooks"         // written by InitializeHooks for the repository below
+		synced    = "ignored initial_admin_keys" // written by SyncAdminKeys for the junk key below
+		serving   = "starting the servers"       // written by serveWithSignals just before Start
+	)
 	for _, tc := range []struct {
-		name string
-		// during, when set, sends the signal from the log line of the
-		// migration; otherwise it is there from the start.
-		during bool
-	}{{"before", false}, {"during migrations", true}} {
+		name      string
+		syncHooks bool
+		// at is the log line that sends sig; empty sends it before the start.
+		at  string
+		sig syscall.Signal
+		// absent are what the log must not have: the steps after the stop,
+		// and the servers' start.
+		absent []string
+	}{
+		{"before", false, "", syscall.SIGTERM, []string{migrating, synced, built, serving}},
+		{"during migrations", false, migrating, syscall.SIGTERM, []string{synced, built, serving}},
+		{"after the admin keys", false, synced, syscall.SIGTERM, []string{built, serving}},
+		{"after NewServer", true, built, syscall.SIGTERM, []string{hooksStep, serving}},
+		{"after the hooks", true, hooksStep, syscall.SIGTERM, []string{serving}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("SOFT_SERVE_DATA_PATH", t.TempDir())
-			cfg := config.DefaultConfig()
-			if err := cfg.Validate(); err != nil {
-				t.Fatal(err)
+			sigs, logs, closed, env, cfg := newStartingEnv(t, tc.at, tc.sig, tc.syncHooks)
+			if tc.at == "" {
+				sigs.term <- tc.sig
 			}
-			cfg.SSH.ListenAddr = loopbackAddr()
-			cfg.Git.ListenAddr = loopbackAddr()
-			cfg.HTTP.ListenAddr = loopbackAddr()
-			cfg.Stats.ListenAddr = loopbackAddr()
-			sigs := testSignals()
-			sigs.hup <- syscall.SIGHUP
-			var closed atomic.Bool
-			var once sync.Once
-			load := func() (*config.Config, *log.Logger, func() error, error) {
-				w := writerFunc(func(p []byte) (int, error) {
-					if tc.during && strings.Contains(string(p), "running migration") {
-						once.Do(func() { sigs.term <- syscall.SIGTERM })
-					}
-					return len(p), nil
-				})
-				return cfg, log.New(w), func() error { closed.Store(true); return nil }, nil
-			}
-			if !tc.during {
-				sigs.term <- syscall.SIGTERM
-			}
-
-			env, err := cmd.OpenEnv(context.Background(), load, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := serveWithSignals(context.Background(), env, false, sigs); err != nil {
+			if err := serveWithSignals(context.Background(), env, tc.syncHooks, sigs); err != nil {
 				t.Fatalf("serve returned %v on a stop signal, want nil", err)
 			}
 			if err := env.Close(); err != nil {
@@ -423,6 +417,11 @@ func TestServeStopsOnSignalWhileStarting(t *testing.T) {
 			}
 			if !closed.Load() {
 				t.Error("the log was left open")
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(logs.String(), absent) {
+					t.Errorf("the log has %q, so the start went on after the stop signal:\n%s", absent, logs.String())
+				}
 			}
 			// No server was started: its ports are free.
 			for _, addr := range []string{cfg.SSH.ListenAddr, cfg.HTTP.ListenAddr} {
@@ -435,8 +434,119 @@ func TestServeStopsOnSignalWhileStarting(t *testing.T) {
 			}
 		})
 	}
+
+	// A SIGHUP while starting is ignored: the server goes on to serve, and
+	// stops on the SIGTERM sent when the first one starts.
+	t.Run("SIGHUP", func(t *testing.T) {
+		sigs, logs, _, env, _ := newStartingEnv(t, migrating, syscall.SIGHUP, false)
+		var once sync.Once
+		sendHUP := logs.onWrite
+		logs.onWrite = func(p []byte) {
+			sendHUP(p)
+			if strings.Contains(string(p), serving) {
+				once.Do(func() { sigs.term <- syscall.SIGTERM })
+			}
+		}
+		if err := serveWithSignals(context.Background(), env, false, sigs); err != nil {
+			t.Fatalf("serve returned %v, want nil", err)
+		}
+		if !strings.Contains(logs.String(), serving) {
+			t.Errorf("a SIGHUP stopped the start; the log:\n%s", logs.String())
+		}
+		if !strings.Contains(logs.String(), "ignoring SIGHUP") {
+			t.Errorf("the SIGHUP was not taken between the steps; the log:\n%s", logs.String())
+		}
+	})
 }
 
-type writerFunc func([]byte) (int, error)
+// signalLog is a log buffer that calls onWrite, when set, with each write,
+// and a mutex guards it.
+type signalLog struct {
+	mu      sync.Mutex
+	buf     strings.Builder
+	onWrite func([]byte)
+}
 
-func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+func (l *signalLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	l.buf.Write(p)
+	hook := l.onWrite
+	l.mu.Unlock()
+	if hook != nil {
+		hook(p)
+	}
+	return len(p), nil
+}
+
+func (l *signalLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// newStartingEnv returns what serveWithSignals runs with: injected signals,
+// the log (also a trigger: the first write that has at sends sig), whether
+// the Env's log was closed, the Env and its config. With syncHooks a repository
+// whose directory is missing makes the hooks step log.
+func newStartingEnv(t *testing.T, at string, sig syscall.Signal, syncHooks bool) (*signals, *signalLog, *atomic.Bool, *cmd.Env, *config.Config) {
+	t.Helper()
+	t.Setenv("SOFT_SERVE_DATA_PATH", t.TempDir())
+	cfg := config.DefaultConfig()
+	cfg.InitialAdminKeys = []string{"not a key"} // SyncAdminKeys logs that it ignores it
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.SSH.ListenAddr = loopbackAddr()
+	cfg.Git.ListenAddr = loopbackAddr()
+	cfg.HTTP.ListenAddr = loopbackAddr()
+	cfg.Stats.ListenAddr = loopbackAddr()
+	// NewServer logs that the job is off, which the tests wait for.
+	cfg.Jobs.MirrorPull = ""
+	sigs := testSignals()
+	logs := &signalLog{}
+	closed := &atomic.Bool{}
+	armed := !syncHooks // with syncHooks, armed once the repository is set up
+	var once sync.Once
+	logs.onWrite = func(p []byte) {
+		if at != "" && armed && strings.Contains(string(p), at) {
+			once.Do(func() {
+				if sig == syscall.SIGHUP {
+					sigs.hup <- sig
+				} else {
+					sigs.term <- sig
+				}
+			})
+		}
+	}
+	load := func() (*config.Config, *log.Logger, func() error, error) {
+		logger := log.New(logs)
+		logger.SetLevel(log.DebugLevel)
+		return cfg, logger, func() error { closed.Store(true); return nil }, nil
+	}
+	env, err := cmd.OpenEnv(context.Background(), load, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Close() })
+	if syncHooks {
+		ctx := context.Background()
+		if err := migrate.Migrate(ctx, env.DB, cfg, env.Logger); err != nil {
+			t.Fatal(err)
+		}
+		if err := migrate.SyncAdminKeys(ctx, env.DB, cfg, env.Logger); err != nil {
+			t.Fatal(err)
+		}
+		owner, err := env.Backend.DefaultAdmin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.Backend.CreateSystemRepository(ctx, "gone", owner, proto.RepositoryOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(hooks.RepoPath(cfg, "gone")); err != nil {
+			t.Fatal(err)
+		}
+		armed = true
+	}
+	return sigs, logs, closed, env, cfg
+}
