@@ -16,6 +16,7 @@ import (
 	"charm.land/log/v2"
 	"github.com/charmbracelet/soft-serve/pkg/config"
 	"github.com/charmbracelet/soft-serve/pkg/hooks"
+	"github.com/spf13/cobra"
 )
 
 func TestIsHookCommand(t *testing.T) {
@@ -235,5 +236,46 @@ func TestHookErrorsDoNotReachTheClient(t *testing.T) {
 				t.Errorf("hook log %q has no entry", data)
 			}
 		})
+	}
+}
+
+// A panic in a hook command reaches the client as the generic line only, with
+// no stack or server path, and soft exits non-zero; the panic and its stack
+// go to the hook log.
+func TestHookPanicDoesNotReachTheClient(t *testing.T) {
+	old := log.Default()
+	t.Cleanup(func() { log.SetDefault(old) })
+	dataPath, logPath := setHookEnv(t)
+	server := config.DefaultConfig()
+	server.DataPath = dataPath
+	if err := server.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := hooks.WriteConfig(server); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(hooks.ConfigEnv, hooks.ConfigPath(server))
+
+	boom := &cobra.Command{Use: "boom", RunE: func(*cobra.Command, []string) error { panic("boom at " + dataPath) }}
+	hookCmd.AddCommand(boom)
+	var out bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&out)
+	t.Cleanup(func() {
+		hookCmd.RemoveCommand(boom)
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+		rootCmd.SilenceErrors = false
+	})
+	if code := run(context.Background(), []string{"hook", "boom"}); code == 0 {
+		t.Error("a hook that panicked exited 0")
+	}
+	if got, want := out.String(), errHookInternal.Error()+"\n"; got != want {
+		t.Errorf("the client saw %q, want %q", got, want)
+	}
+	data, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(data), "boom at") || !strings.Contains(string(data), "goroutine") {
+		t.Errorf("hook log lacks the panic and its stack: %q", data)
 	}
 }

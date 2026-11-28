@@ -167,7 +167,7 @@ func main() {
 // loadServerConfig, and a hook here, from the file the server writes for
 // hooks. Any other command, such as --version, man or a local browse,
 // reads neither.
-func run(ctx context.Context, args []string) int {
+func run(ctx context.Context, args []string) (status int) {
 	rootCmd.SetArgs(args)
 	isHook := isHookCommand(args)
 	if isHook {
@@ -178,6 +178,16 @@ func run(ctx context.Context, args []string) int {
 		if f != nil {
 			defer f.Close() //nolint: errcheck
 		}
+		// A panic would print its stack, with server paths, to the
+		// client, as "remote:" lines. It goes to the hook log instead; this
+		// runs before the log is closed.
+		defer func() {
+			if r := recover(); r != nil {
+				log.Error("hook: panic", "panic", r, "stack", string(debug.Stack()))
+				_, _ = fmt.Fprintln(rootCmd.ErrOrStderr(), errHookInternal)
+				status = 1
+			}
+		}()
 	}
 
 	// GOMAXPROCS is left to the runtime, which follows the cgroup CPU limit.
