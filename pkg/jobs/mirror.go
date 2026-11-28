@@ -265,12 +265,13 @@ func (m *MirrorPull) syncMirrorWorker(ctx context.Context, repo proto.Repository
 		return
 	}
 	var err error
-	if perr := safego.Run(logger.With("repo", name), func() { err = m.syncMirrorRepo(ctx, name) }); perr != nil {
+	if perr := safego.Run(logger.With("repo", name), func() { err = m.syncMirrorRepo(ctx, repo) }); perr != nil {
 		err = perr
 	}
 	// A sync the server stopped did not fail, and one of a repository
-	// that is no longer a mirror did not happen.
-	if errors.Is(err, errNotMirror) || ctx.Err() != nil {
+	// that is no longer a mirror, or that is no longer the one listed,
+	// did not happen.
+	if errors.Is(err, errNotMirror) || errors.Is(err, errReplaced) || ctx.Err() != nil {
 		return
 	}
 	if rerr := m.be.RecordMirrorSync(context.WithoutCancel(ctx), repo, err); rerr != nil {
@@ -290,11 +291,20 @@ func outOfTime(ctx, jobCtx context.Context, err error) bool {
 // longer a mirror.
 var errNotMirror = errors.New("not a mirror")
 
-// syncMirrorRepo syncs one pull mirror: its remotes, then its LFS objects.
-// It logs what went wrong, and returns it so the job can record it: nil
+// errReplaced is returned by syncMirrorRepo when the name of the listed
+// repository is gone or belongs to another repository now: the listed one
+// was renamed, deleted, or deleted and created again. The next run lists
+// what is there then.
+var errReplaced = errors.New("repository replaced")
+
+// syncMirrorRepo syncs the pull mirror listed, the repository the job
+// listed: its remotes, then its LFS objects. It acts only on the repository
+// with listed's ID, and does nothing for a name that is not that
+// repository's any more. It logs what went wrong, and returns it so the job can record it: nil
 // once every step succeeded or had nothing to do.
-func (m *MirrorPull) syncMirrorRepo(jobCtx context.Context, name string) (err error) {
+func (m *MirrorPull) syncMirrorRepo(jobCtx context.Context, listed proto.Repository) (err error) {
 	cfg, logger, b := m.cfg, m.logger, m.be
+	name := listed.Name()
 	// One deadline for the whole sync: the job waits for every mirror, and
 	// cron skips its runs while one is still going, so a mirror whose
 	// remote or LFS endpoint keeps a transfer going for ever would stop
@@ -314,9 +324,17 @@ func (m *MirrorPull) syncMirrorRepo(jobCtx context.Context, name string) (err er
 	// Fetching with --prune a repository switched off since would delete
 	// every branch pushed to it after the switch.
 	repo, err := b.Repository(ctx, name)
+	if errors.Is(err, proto.ErrRepoNotFound) {
+		logger.Debug("skipping repository that is gone or renamed", "repo", name)
+		return errReplaced
+	}
 	if err != nil {
 		logger.Error("error reading repository", "repo", name, "err", err)
 		return err
+	}
+	if repo.ID() != listed.ID() {
+		logger.Debug("skipping repository replaced since the job listed it", "repo", name)
+		return errReplaced
 	}
 	if !repo.IsMirror() {
 		logger.Debug("skipping repository that is no longer a mirror", "repo", name)

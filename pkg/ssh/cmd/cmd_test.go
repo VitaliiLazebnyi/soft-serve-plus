@@ -555,10 +555,10 @@ func TestCollabManagementRequiresAdmin(t *testing.T) {
 	writerCtx := withUser(t, ctx, be, "writer", false)
 	victimCtx := withUser(t, ctx, be, "victim", false)
 	_ = withUser(t, ctx, be, "peer", false)
-	if err := be.AddCollaborator(ownerCtx, "repo", "writer", access.ReadWriteAccess); err != nil {
+	if err := be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "repo", "writer", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.AddCollaborator(ownerCtx, "repo", "peer", access.ReadWriteAccess); err != nil {
+	if err := be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "repo", "peer", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	victim := proto.UserFromContext(victimCtx)
@@ -618,7 +618,7 @@ func TestCollabManagementByRepoAdmin(t *testing.T) {
 
 	adminCtx := withUser(t, ctx, be, "maintainer", false)
 	_ = withUser(t, ctx, be, "peer", false)
-	if err := be.AddCollaborator(ownerCtx, "repo", "maintainer", access.AdminAccess); err != nil {
+	if err := be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "repo", "maintainer", access.AdminAccess); err != nil {
 		t.Fatal(err)
 	}
 
@@ -666,7 +666,7 @@ func TestCollabManagementRefusesAnonymous(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = withUser(t, ctx, be, "peer", false)
-	if err := be.AddCollaborator(ownerCtx, "repo", "peer", access.ReadWriteAccess); err != nil {
+	if err := be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "repo", "peer", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	if err := be.SetAnonAccess(ctx, access.AdminAccess); err != nil {
@@ -696,10 +696,10 @@ func TestCollabListShowsLevels(t *testing.T) {
 	}
 	_ = withUser(t, ctx, be, "alice", false)
 	_ = withUser(t, ctx, be, "bob", false)
-	if err := be.AddCollaborator(ownerCtx, "repo", "alice", access.AdminAccess); err != nil {
+	if err := be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "repo", "alice", access.AdminAccess); err != nil {
 		t.Fatal(err)
 	}
-	if err := be.AddCollaborator(ownerCtx, "repo", "bob", access.NoAccess); err != nil {
+	if err := be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "repo", "bob", access.NoAccess); err != nil {
 		t.Fatal(err)
 	}
 
@@ -728,7 +728,7 @@ func TestRepoPropertyLevels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := be.AddCollaborator(ownerCtx, "r", "writer", access.ReadWriteAccess); err != nil {
+	if err := be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "r", "writer", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1504,7 +1504,7 @@ func TestRegisteredUserCannotTellPrivateFromMissing(t *testing.T) {
 func TestNoAccessCollaboratorCannotTellPrivateFromMissing(t *testing.T) {
 	ctx, ownerCtx, be := setupSecretRepo(t)
 	userCtx := withUser(t, ctx, be, "blocked", false)
-	if err := be.AddCollaborator(ownerCtx, "secret", "blocked", 0); err != nil {
+	if err := be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "secret", "blocked", 0); err != nil {
 		t.Fatal(err)
 	}
 	assertSameAnswer(t, userCtx, proto.ErrRepoNotFound)
@@ -1718,19 +1718,19 @@ func TestRepoCommandsActOnCheckedRepository(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := be.AddCollaborator(aliceCtx, "r", "dave", access.ReadOnlyAccess); err != nil {
+			if err := be.AddCollaborator(aliceCtx, proto.UserFromContext(aliceCtx), "r", "dave", access.ReadOnlyAccess); err != nil {
 				t.Fatal(err)
 			}
 
 			afterGate(ctx, func() {
-				if err := be.RenameRepository(aliceCtx, "r", "r-old"); err != nil {
+				if err := be.RenameRepository(aliceCtx, proto.UserFromContext(aliceCtx), "r", "r-old"); err != nil {
 					t.Fatal(err)
 				}
 				_, err := be.CreateRepository(bobCtx, "r", proto.UserFromContext(bobCtx), proto.RepositoryOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := be.AddCollaborator(bobCtx, "r", "dave", access.ReadOnlyAccess); err != nil {
+				if err := be.AddCollaborator(bobCtx, proto.UserFromContext(bobCtx), "r", "dave", access.ReadOnlyAccess); err != nil {
 					t.Fatal(err)
 				}
 			})

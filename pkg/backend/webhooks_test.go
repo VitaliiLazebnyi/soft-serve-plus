@@ -1293,7 +1293,7 @@ func TestRedeliverFallsBackOnUnknownStoredContentType(t *testing.T) {
 func TestCreateWebhookOnDeletedRepository(t *testing.T) {
 	t.Parallel()
 	e := newWebhookEnv(t)
-	if err := e.be.DeleteRepository(e.ctx, "repo"); err != nil {
+	if err := e.be.DeleteRepository(e.ctx, proto.UserFromContext(e.ctx), "repo"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1543,7 +1543,7 @@ func TestWaitForDeliveriesCompletesBackgroundSends(t *testing.T) {
 	e := newWebhookEnv(t)
 	e.seedHook(t, webhook.EventRepository)
 
-	if err := e.be.DeleteRepository(e.ctx, "repo"); err != nil {
+	if err := e.be.DeleteRepository(e.ctx, proto.UserFromContext(e.ctx), "repo"); err != nil {
 		t.Fatal(err)
 	}
 	e.be.WaitForDeliveries(e.ctx)
@@ -1576,7 +1576,7 @@ func TestChangesAfterShutdownStartSkipDelivery(t *testing.T) {
 	id := e.seedHook(t, webhook.EventCollaborator)
 
 	e.be.WaitForDeliveries(e.ctx)
-	if err := e.be.AddCollaborator(e.ctx, "repo", "bob", access.ReadWriteAccess); err != nil {
+	if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2136,11 +2136,11 @@ func TestEventsWithoutUserHaveEmptySender(t *testing.T) {
 	setAdminKeys(t, e.cfg, append(e.cfg.InitialAdminKeys, proto.MarshalAuthorizedKey(pub)))
 	ctx := context.WithValue(proto.WithUserContext(e.ctx, nil), charmssh.ContextKeyPublicKey, pub)
 
-	if err := e.be.SetPrivate(ctx, "repo", true); err != nil {
+	if err := e.be.SetPrivate(ctx, proto.UserFromContext(ctx), "repo", true); err != nil {
 		t.Fatal(err)
 	}
 	e.awaitDeliveries(t, id, webhook.EventRepositoryVisibilityChange)
-	if err := e.be.RenameRepository(ctx, "repo", "renamed"); err != nil {
+	if err := e.be.RenameRepository(ctx, proto.UserFromContext(ctx), "repo", "renamed"); err != nil {
 		t.Fatal(err)
 	}
 	e.be.WaitForDeliveries(e.ctx)
@@ -2238,7 +2238,7 @@ func TestRedeliverSendsStoredBytes(t *testing.T) {
 			}
 			id := hooks[0].ID
 
-			if err := e.be.SetPrivate(e.ctx, "repo", true); err != nil {
+			if err := e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", true); err != nil {
 				t.Fatal(err)
 			}
 			e.be.WaitForDeliveries(e.ctx)
@@ -2351,14 +2351,14 @@ func TestWebhookEventSentWhenContextEndsAfterCommit(t *testing.T) {
 			name:  "rename",
 			event: webhook.EventRepository,
 			change: func(ctx context.Context, e whEnv) error {
-				return e.be.RenameRepository(ctx, "repo", "renamed")
+				return e.be.RenameRepository(ctx, proto.UserFromContext(ctx), "repo", "renamed")
 			},
 		},
 		{
 			name:  "visibility",
 			event: webhook.EventRepositoryVisibilityChange,
 			change: func(ctx context.Context, e whEnv) error {
-				return e.be.SetPrivate(ctx, "repo", true)
+				return e.be.SetPrivate(ctx, proto.UserFromContext(ctx), "repo", true)
 			},
 		},
 		{
@@ -2372,7 +2372,7 @@ func TestWebhookEventSentWhenContextEndsAfterCommit(t *testing.T) {
 				}
 			},
 			change: func(ctx context.Context, e whEnv) error {
-				return e.be.AddCollaborator(ctx, "repo", "alice", access.ReadOnlyAccess)
+				return e.be.AddCollaborator(ctx, proto.UserFromContext(ctx), "repo", "alice", access.ReadOnlyAccess)
 			},
 		},
 		{
@@ -2384,12 +2384,12 @@ func TestWebhookEventSentWhenContextEndsAfterCommit(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := e.be.AddCollaborator(e.ctx, "repo", "alice", access.ReadOnlyAccess); err != nil {
+				if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "alice", access.ReadOnlyAccess); err != nil {
 					t.Fatal(err)
 				}
 			},
 			change: func(ctx context.Context, e whEnv) error {
-				return e.be.RemoveCollaborator(ctx, "repo", "alice")
+				return e.be.RemoveCollaborator(ctx, proto.UserFromContext(ctx), "repo", "alice")
 			},
 		},
 	}
@@ -2459,7 +2459,7 @@ func TestWebhookAllowedHostsCreateAndDeliver(t *testing.T) {
 	e.setWebhookAllowedHosts(t, "127.0.0.0/8")
 	id := e.createHook(t, url, webhook.EventRepositoryVisibilityChange)
 
-	if err := e.be.SetPrivate(e.ctx, "repo", true); err != nil {
+	if err := e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", true); err != nil {
 		t.Fatal(err)
 	}
 	e.be.WaitForDeliveries(e.ctx)
@@ -2609,7 +2609,7 @@ func TestDeleteWebhookRacingRepositoryDeletePostgres(t *testing.T) {
 	}
 	e.be.store = rs
 
-	if err := e.be.DeleteRepository(e.ctx, "repo"); err != nil {
+	if err := e.be.DeleteRepository(e.ctx, proto.UserFromContext(e.ctx), "repo"); err != nil {
 		t.Fatal(err)
 	}
 	_, err := e.be.Repository(e.ctx, "repo")
@@ -2670,7 +2670,7 @@ func TestInactiveWebhookGetsNoEvents(t *testing.T) {
 	e.afterPush(t, e.admin, []hooks.HookArg{{
 		OldSha: zeroSha, NewSha: someSha, RefName: "refs/heads/feature",
 	}})
-	if err := e.be.RenameRepository(e.ctx, "repo", "renamed"); err != nil {
+	if err := e.be.RenameRepository(e.ctx, proto.UserFromContext(e.ctx), "repo", "renamed"); err != nil {
 		t.Fatal(err)
 	}
 	e.be.WaitForDeliveries(e.ctx)
@@ -2699,7 +2699,7 @@ func TestReactivatedWebhookResumesDeliveries(t *testing.T) {
 	id := e.seedHook(t, webhook.EventRepositoryVisibilityChange)
 
 	e.setHookActive(t, id, false)
-	if err := e.be.SetPrivate(e.ctx, "repo", true); err != nil {
+	if err := e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", true); err != nil {
 		t.Fatal(err)
 	}
 	// Wait for the queue to drain without closing it, so the next change is
@@ -2711,7 +2711,7 @@ func TestReactivatedWebhookResumesDeliveries(t *testing.T) {
 	}
 
 	e.setHookActive(t, id, true)
-	if err := e.be.SetPrivate(e.ctx, "repo", false); err != nil {
+	if err := e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", false); err != nil {
 		t.Fatal(err)
 	}
 	e.be.WaitForDeliveries(e.ctx)
@@ -2917,7 +2917,7 @@ func TestWebhookDeliveryNonUTF8ResponsePostgres(t *testing.T) {
 	e.setWebhookAllowedHosts(t, "127.0.0.0/8")
 	id := e.createHook(t, srv.URL+"/hook", webhook.EventRepositoryVisibilityChange)
 
-	if err := e.be.SetPrivate(e.ctx, "repo", true); err != nil {
+	if err := e.be.SetPrivate(e.ctx, proto.UserFromContext(e.ctx), "repo", true); err != nil {
 		t.Fatal(err)
 	}
 	e.be.WaitForDeliveries(e.ctx)

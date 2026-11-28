@@ -24,11 +24,11 @@ func TestCollaboratorEventsAddAndRemove(t *testing.T) {
 	}
 	id := e.seedHook(t, webhook.EventCollaborator)
 
-	if err := e.be.AddCollaborator(e.ctx, "repo", "bob", access.ReadWriteAccess); err != nil {
+	if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	e.awaitDeliveries(t, id, webhook.EventCollaborator)
-	if err := e.be.RemoveCollaborator(e.ctx, "repo", "bob"); err != nil {
+	if err := e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -49,7 +49,7 @@ func TestCollaboratorChangesKeepWhenEventFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := e.be.AddCollaborator(e.ctx, "repo", "bob", access.ReadWriteAccess); err != nil {
+	if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	// Its event fails to be recorded; wait for that to finish before the
@@ -59,7 +59,7 @@ func TestCollaboratorChangesKeepWhenEventFails(t *testing.T) {
 		t.Fatalf("levelOf(t, e.be, e.ctx, \"repo\", bob) = %v, want %v", got, access.ReadWriteAccess)
 	}
 
-	if err := e.be.RemoveCollaborator(e.ctx, "repo", "bob"); err != nil {
+	if err := e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob"); err != nil {
 		t.Fatal(err)
 	}
 	// The repository is public, so a non-collaborator gets read-only.
@@ -83,8 +83,8 @@ func TestRemoveCollaboratorNotFound(t *testing.T) {
 	}
 	id := e.seedHook(t, webhook.EventCollaborator)
 
-	if !errors.Is(e.be.RemoveCollaborator(e.ctx, "repo", "bob"), proto.ErrCollaboratorNotFound) {
-		t.Fatal("not true: errors.Is(e.be.RemoveCollaborator(e.ctx, \"repo\", \"bob\"), proto.ErrCollaboratorNotFound)")
+	if !errors.Is(e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob"), proto.ErrCollaboratorNotFound) {
+		t.Fatal("not true: errors.Is(e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), \"repo\", \"bob\"), proto.ErrCollaboratorNotFound)")
 	}
 	e.be.WaitForDeliveries(e.ctx)
 	if got := len(e.deliveredEvents(t, id)); got != 0 {
@@ -96,8 +96,8 @@ func TestRemoveCollaboratorNotFound(t *testing.T) {
 func TestAddCollaboratorRejectsInvalidUsername(t *testing.T) {
 	t.Parallel()
 	e := newWebhookEnv(t)
-	if e.be.AddCollaborator(e.ctx, "repo", "bad name!", access.ReadWriteAccess) == nil {
-		t.Fatal("not true: e.be.AddCollaborator(e.ctx, \"repo\", \"bad name!\", access.ReadWriteAccess) != nil")
+	if e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bad name!", access.ReadWriteAccess) == nil {
+		t.Fatal("not true: e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), \"repo\", \"bad name!\", access.ReadWriteAccess) != nil")
 	}
 }
 
@@ -110,13 +110,13 @@ func TestAddCollaboratorTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := e.seedHook(t, webhook.EventCollaborator)
-	if err := e.be.AddCollaborator(e.ctx, "repo", "bob", access.ReadWriteAccess); err != nil {
+	if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	e.awaitDeliveries(t, id, webhook.EventCollaborator)
 
-	if !errors.Is(e.be.AddCollaborator(e.ctx, "repo", "bob", access.ReadWriteAccess), proto.ErrCollaboratorExist) {
-		t.Fatal("not true: errors.Is(e.be.AddCollaborator(e.ctx, \"repo\", \"bob\", access.ReadWriteAccess), proto.ErrCollaboratorExist)")
+	if !errors.Is(e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess), proto.ErrCollaboratorExist) {
+		t.Fatal("not true: errors.Is(e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), \"repo\", \"bob\", access.ReadWriteAccess), proto.ErrCollaboratorExist)")
 	}
 	e.awaitDeliveries(t, id, webhook.EventCollaborator)
 }
@@ -132,14 +132,14 @@ func TestCollaboratorEventBuildFailure(t *testing.T) {
 	}
 	corruptOwner(t, e)
 
-	if err := e.be.AddCollaborator(e.ctx, "repo", "bob", access.ReadWriteAccess); err != nil {
+	if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	if got := levelOf(t, e.be, e.ctx, "repo", bob); got != access.ReadWriteAccess {
 		t.Fatalf("levelOf(t, e.be, e.ctx, \"repo\", bob) = %v, want %v", got, access.ReadWriteAccess)
 	}
 
-	if err := e.be.RemoveCollaborator(e.ctx, "repo", "bob"); err != nil {
+	if err := e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob"); err != nil {
 		t.Fatal(err)
 	}
 	// The repository is public, so a non-collaborator gets read-only.
@@ -154,8 +154,8 @@ func TestCollaboratorEventBuildFailure(t *testing.T) {
 	}
 
 	// A missing collaborator is still reported as such.
-	if !errors.Is(e.be.RemoveCollaborator(e.ctx, "repo", "bob"), proto.ErrCollaboratorNotFound) {
-		t.Fatal("not true: errors.Is(e.be.RemoveCollaborator(e.ctx, \"repo\", \"bob\"), proto.ErrCollaboratorNotFound)")
+	if !errors.Is(e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob"), proto.ErrCollaboratorNotFound) {
+		t.Fatal("not true: errors.Is(e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), \"repo\", \"bob\"), proto.ErrCollaboratorNotFound)")
 	}
 }
 
@@ -172,11 +172,11 @@ func TestCollaboratorStoreFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if e.be.AddCollaborator(e.ctx, "repo", "bob", access.ReadWriteAccess) == nil {
-		t.Fatal("not true: e.be.AddCollaborator(e.ctx, \"repo\", \"bob\", access.ReadWriteAccess) != nil")
+	if e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess) == nil {
+		t.Fatal("not true: e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), \"repo\", \"bob\", access.ReadWriteAccess) != nil")
 	}
-	if e.be.RemoveCollaborator(e.ctx, "repo", "bob") == nil {
-		t.Fatal("not true: e.be.RemoveCollaborator(e.ctx, \"repo\", \"bob\") != nil")
+	if e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob") == nil {
+		t.Fatal("not true: e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), \"repo\", \"bob\") != nil")
 	}
 }
 
@@ -188,13 +188,13 @@ func TestRemoveCollaboratorDeleteFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.be.AddCollaborator(e.ctx, "repo", "bob", access.ReadWriteAccess); err != nil {
+	if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	e.execTrigger(t, "fail_collab_delete", "BEFORE", "DELETE", "collabs")
 
-	if e.be.RemoveCollaborator(e.ctx, "repo", "bob") == nil {
-		t.Fatal("not true: e.be.RemoveCollaborator(e.ctx, \"repo\", \"bob\") != nil")
+	if e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob") == nil {
+		t.Fatal("not true: e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), \"repo\", \"bob\") != nil")
 	}
 }
 
@@ -210,7 +210,7 @@ func TestRemoveCollaboratorRowVanishes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.be.AddCollaborator(e.ctx, "repo", "bob", access.ReadWriteAccess); err != nil {
+	if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	execAll(t, e.ctx, e.be.db, byDriver(e.be.db,
@@ -220,8 +220,8 @@ func TestRemoveCollaboratorRowVanishes(t *testing.T) {
 			"CREATE TRIGGER vanish BEFORE DELETE ON collabs FOR EACH ROW WHEN (pg_trigger_depth() < 1) EXECUTE FUNCTION vanish();",
 		}))
 
-	if !errors.Is(e.be.RemoveCollaborator(e.ctx, "repo", "bob"), proto.ErrCollaboratorNotFound) {
-		t.Fatal("not true: errors.Is(e.be.RemoveCollaborator(e.ctx, \"repo\", \"bob\"), proto.ErrCollaboratorNotFound)")
+	if !errors.Is(e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob"), proto.ErrCollaboratorNotFound) {
+		t.Fatal("not true: errors.Is(e.be.RemoveCollaborator(e.ctx, proto.UserFromContext(e.ctx), \"repo\", \"bob\"), proto.ErrCollaboratorNotFound)")
 	}
 }
 
@@ -256,7 +256,7 @@ func TestResolvedCollaboratorsReadByCheckedID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := e.be.AddCollaborator(e.ctx, "repo", "alice", access.ReadWriteAccess); err != nil {
+	if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "alice", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 

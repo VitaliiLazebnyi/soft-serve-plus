@@ -1747,7 +1747,7 @@ func TestHTTPMirrorRefusesPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.be.AddCollaborator(ownerCtx, "m", "stranger", access.ReadWriteAccess); err != nil {
+	if err := f.be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "m", "stranger", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
 	r, err := git.Open(t.Context(), filepath.Join(f.env.cfg.DataPath, "repos", "m.git"))
@@ -1959,7 +1959,7 @@ func TestReceivePackReaderIsForbidden(t *testing.T) {
 	t.Parallel()
 	f := newOracleFixture(t)
 	ownerCtx := proto.WithUserContext(f.ctx, f.owner)
-	if err := f.be.AddCollaborator(ownerCtx, "secret", "stranger", access.ReadOnlyAccess); err != nil {
+	if err := f.be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "secret", "stranger", access.ReadOnlyAccess); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2060,7 +2060,7 @@ func TestBearerTokenDoesNotRevealPrivateRepositories(t *testing.T) {
 
 	// A valid token still grants the user their own access.
 	ownerCtx := proto.WithUserContext(f.ctx, f.owner)
-	if err := f.be.AddCollaborator(ownerCtx, "secret", "stranger", access.ReadOnlyAccess); err != nil {
+	if err := f.be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "secret", "stranger", access.ReadOnlyAccess); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.do(http.MethodGet, fmt.Sprintf(path, "secret"), mint("secret")).Code; got != http.StatusOK {
@@ -2217,7 +2217,7 @@ func TestRouteAccessTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownerCtx := proto.WithUserContext(f.ctx, f.owner)
-	if err := f.be.AddCollaborator(ownerCtx, "pub", "stranger", access.ReadOnlyAccess); err != nil {
+	if err := f.be.AddCollaborator(ownerCtx, proto.UserFromContext(ownerCtx), "pub", "stranger", access.ReadOnlyAccess); err != nil {
 		t.Fatal(err)
 	}
 	writer := f.ownerAuth(t)

@@ -74,9 +74,9 @@ func (cmds *Commands) collabAddCommand() *cobra.Command {
 			}
 
 			if rr == nil {
-				return be.AddCollaborator(ctx, repoArg(args), username, level)
+				return be.AddCollaborator(ctx, proto.UserFromContext(ctx), repoArg(args), username, level)
 			}
-			return be.AddResolvedCollaborator(ctx, rr, username, level)
+			return be.AddResolvedCollaborator(ctx, proto.UserFromContext(ctx), rr, username, level)
 		}),
 	}
 
@@ -102,9 +102,9 @@ func (cmds *Commands) collabRemoveCommand() *cobra.Command {
 			}
 
 			if rr == nil {
-				return be.RemoveCollaborator(ctx, repoArg(args), username)
+				return be.RemoveCollaborator(ctx, proto.UserFromContext(ctx), repoArg(args), username)
 			}
-			return be.RemoveResolvedCollaborator(ctx, rr, username)
+			return be.RemoveResolvedCollaborator(ctx, proto.UserFromContext(ctx), rr, username)
 		}),
 	}
 

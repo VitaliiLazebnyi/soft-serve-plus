@@ -42,7 +42,7 @@ func TestRemoveDaemonExportFiles(t *testing.T) {
 		}
 		files = append(files, f)
 	}
-	if err := be.SetPrivate(ctx, "made-private", true); err != nil {
+	if err := be.SetPrivate(ctx, proto.UserFromContext(ctx), "made-private", true); err != nil {
 		t.Fatal(err)
 	}
 

@@ -73,7 +73,7 @@ func TestRemovePushCreatedRepositoryKeepsUsed(t *testing.T) {
 			return be.store.SetRepoIsHiddenByName(ctx, tx, "repo-hidden", true)
 		}),
 		"collaborator": func(t *testing.T, r proto.Repository) {
-			if err := be.AddCollaborator(ctx, r.Name(), "alice", access.ReadWriteAccess); err != nil {
+			if err := be.AddCollaborator(ctx, proto.UserFromContext(ctx), r.Name(), "alice", access.ReadWriteAccess); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -107,7 +107,7 @@ func TestRemovePushCreatedRepositoryKeepsUsed(t *testing.T) {
 				use(t, r)
 			}
 
-			removed, err := be.RemovePushCreatedRepository(ctx, r)
+			removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,7 +173,7 @@ func TestRemovePushCreatedRepositoryOrdersPushes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	removed, err := be.RemovePushCreatedRepository(ctx, r)
+	removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestRemovePushCreatedRepositoryOrdersPushes(t *testing.T) {
 		}
 	}
 
-	removed, err = be.RemovePushCreatedRepository(ctx, r)
+	removed, err = be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,12 +244,12 @@ func TestRemovePushCreatedRepositoryChecksWhenDeleting(t *testing.T) {
 			t.Fatal(err)
 		}
 		be.beforePushCreatedDelete = func() {
-			if err := be.AddCollaborator(ctx, "collab", "alice", access.ReadWriteAccess); err != nil {
+			if err := be.AddCollaborator(ctx, proto.UserFromContext(ctx), "collab", "alice", access.ReadWriteAccess); err != nil {
 				t.Fatal(err)
 			}
 		}
 
-		removed, err := be.RemovePushCreatedRepository(ctx, r)
+		removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -269,7 +269,7 @@ func TestRemovePushCreatedRepositoryChecksWhenDeleting(t *testing.T) {
 		}
 		var other proto.Repository
 		be.beforePushCreatedDelete = func() {
-			if err := be.RenameRepository(ctx, "name", "moved"); err != nil {
+			if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "name", "moved"); err != nil {
 				t.Fatal(err)
 			}
 			other, err = be.CreateRepository(ctx, "name", owner, proto.RepositoryOptions{})
@@ -278,7 +278,7 @@ func TestRemovePushCreatedRepositoryChecksWhenDeleting(t *testing.T) {
 			}
 		}
 
-		removed, err := be.RemovePushCreatedRepository(ctx, r)
+		removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -339,7 +339,7 @@ func TestRemovePushCreatedRepositoryCancelledKeeps(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	removed, err := be.RemovePushCreatedRepository(cancelled, r)
+	removed, err := be.RemovePushCreatedRepository(cancelled, proto.UserFromContext(cancelled), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestRemovePushCreatedRepositoryKeptWithRefsGetsHead(t *testing.T) {
 	dir := be.repoPath("pushed")
 	commitTo(t, dir, "refs/heads/feature")
 
-	removed, err := be.RemovePushCreatedRepository(ctx, r)
+	removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +427,7 @@ func TestRemovePushCreatedRepositoryRefBetweenSnapshotAndCheck(t *testing.T) {
 		wrote = true
 	}
 
-	removed, err := be.RemovePushCreatedRepository(ctx, r)
+	removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +492,7 @@ func TestRemovePushCreatedRepositoryRetriesDirectory(t *testing.T) {
 		released <- os.Chmod(objects, 0o755)
 	}()
 
-	removed, err := be.RemovePushCreatedRepository(ctx, r)
+	removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 	if err := <-released; err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +531,7 @@ func TestRemovePushCreatedRepositoryGivesUpOnDirectory(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(objects, 0o755) }) //nolint:errcheck
 
-	removed, err := be.RemovePushCreatedRepository(ctx, r)
+	removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +557,7 @@ func TestRemovePushCreatedRepositoryLeavesHeadOfAnother(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := be.RenameRepository(ctx, "name", "moved"); err != nil {
+	if err := be.RenameRepository(ctx, proto.UserFromContext(ctx), "name", "moved"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = be.CreateRepository(ctx, "name", defaultAdmin(t, be), proto.RepositoryOptions{})
@@ -570,7 +570,7 @@ func TestRemovePushCreatedRepositoryLeavesHeadOfAnother(t *testing.T) {
 	}
 	commitTo(t, dir, "refs/heads/feature")
 
-	removed, err := be.RemovePushCreatedRepository(ctx, created)
+	removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), created)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,7 +638,7 @@ func TestRemovePushCreatedRepositoryRetryKeepsLateRefs(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(objects, 0o755) }) //nolint:errcheck
 
-	removed, err := be.RemovePushCreatedRepository(ctx, r)
+	removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,7 +713,7 @@ func TestRemovePushCreatedRepositoryRetryReftable(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(logs.dir, 0o755) }) //nolint:errcheck
 
-	removed, err := be.RemovePushCreatedRepository(ctx, r)
+	removed, err := be.RemovePushCreatedRepository(ctx, proto.UserFromContext(ctx), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -819,13 +819,13 @@ func TestDeleteRepositoryKeepCheckLocksRowPostgres(t *testing.T) {
 	}
 
 	result := make(chan error, 1)
-	err = e.be.deleteRepository(e.ctx, "repo", 0, func(tx *db.Tx, m models.Repo) (bool, error) {
+	err = e.be.deleteRepository(e.ctx, proto.UserFromContext(e.ctx), "repo", 0, func(tx *db.Tx, m models.Repo) (bool, error) {
 		var holder int
 		if err := tx.GetContext(e.ctx, &holder, `SELECT pg_backend_pid();`); err != nil {
 			return true, err
 		}
 		go func() {
-			result <- e.be.AddCollaborator(e.ctx, "repo", "alice", access.ReadWriteAccess)
+			result <- e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "alice", access.ReadWriteAccess)
 		}()
 		// An error, rather than a failed test, rolls the delete back and
 		// lets AddCollaborator finish before the database is dropped.

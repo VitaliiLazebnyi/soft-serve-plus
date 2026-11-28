@@ -1834,18 +1834,19 @@ func TestHTTPLimitsRejectNegative(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		set  func(*HTTPConfig)
+		hint string
 	}{
-		{"http.max_timeout", func(c *HTTPConfig) { c.MaxTimeout = -1 }},
-		{"http.idle_timeout", func(c *HTTPConfig) { c.IdleTimeout = -1 }},
-		{"http.max_connections", func(c *HTTPConfig) { c.MaxConnections = -1 }},
-		{"http.max_connections_per_ip", func(c *HTTPConfig) { c.MaxConnectionsPerIP = -1 }},
+		{"http.max_timeout", func(c *HTTPConfig) { c.MaxTimeout = -1 }, "use 0 for no timeout"},
+		{"http.idle_timeout", func(c *HTTPConfig) { c.IdleTimeout = -1 }, "use 0 for no timeout"},
+		{"http.max_connections", func(c *HTTPConfig) { c.MaxConnections = -1 }, "use 0 for no limit"},
+		{"http.max_connections_per_ip", func(c *HTTPConfig) { c.MaxConnectionsPerIP = -1 }, "use 0 for no limit"},
 	} {
 		cfg := DefaultConfig()
 		cfg.DataPath = t.TempDir()
 		tc.set(&cfg.HTTP)
 		err := cfg.Validate()
-		if err == nil || !strings.Contains(err.Error(), tc.name) {
-			t.Errorf("%s: Validate() = %v, want an error naming it", tc.name, err)
+		if err == nil || !strings.Contains(err.Error(), tc.name) || !strings.Contains(err.Error(), tc.hint) {
+			t.Errorf("%s: Validate() = %v, want an error naming it, with %q", tc.name, err, tc.hint)
 		}
 	}
 }
@@ -2664,6 +2665,16 @@ func TestValidateRejectsUnusableValues(t *testing.T) {
 		{"public url host port no scheme", func(c *Config) { c.HTTP.PublicURL = "localhost:23232" }, "http.public_url"},
 		{"public url other scheme", func(c *Config) { c.HTTP.PublicURL = "ftp://git.example.com" }, "http.public_url"},
 		{"public url no host", func(c *Config) { c.HTTP.PublicURL = "http:///path" }, "http.public_url"},
+		{"ssh public url empty", func(c *Config) { c.SSH.PublicURL = "" }, ""},
+		{"ssh public url with port", func(c *Config) { c.SSH.PublicURL = "ssh://git.example.com:2222" }, ""},
+		{"ssh public url no scheme", func(c *Config) { c.SSH.PublicURL = "localhost:23231" }, "ssh.public_url"},
+		{"ssh public url http", func(c *Config) { c.SSH.PublicURL = "http://git.example.com" }, "ssh.public_url"},
+		{"ssh public url no host", func(c *Config) { c.SSH.PublicURL = "ssh:///path" }, "ssh.public_url"},
+		{"git public url empty", func(c *Config) { c.Git.PublicURL = "" }, ""},
+		{"git public url with port", func(c *Config) { c.Git.PublicURL = "git://git.example.com:9418" }, ""},
+		{"git public url no scheme", func(c *Config) { c.Git.PublicURL = "git.example.com" }, "git.public_url"},
+		{"git public url http", func(c *Config) { c.Git.PublicURL = "http://host" }, "git.public_url"},
+		{"git public url no host", func(c *Config) { c.Git.PublicURL = "git:///path" }, "git.public_url"},
 		{"tls both", func(c *Config) { c.HTTP.TLSKeyPath, c.HTTP.TLSCertPath = "key.pem", "cert.pem" }, ""},
 		{"tls key only", func(c *Config) { c.HTTP.TLSKeyPath = "key.pem" }, "tls_cert_path"},
 		{"tls cert only", func(c *Config) { c.HTTP.TLSCertPath = "cert.pem" }, "tls_key_path"},
