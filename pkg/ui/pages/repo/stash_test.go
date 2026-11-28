@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -141,4 +142,69 @@ func TestStashRefChangeKeepsListAndPatch(t *testing.T) {
 	if got := findMsg[StashListMsg](t, runCmd(s.Update(RefMsg{gen: 5}))); got.gen != 5 {
 		t.Errorf("list of generation %d, want 5", got.gen)
 	}
+}
+
+// A patch load does not make the next ref change list the stashes again,
+// whether the user went back before the patch arrived or the ref changed
+// while it loaded: only a list load in flight does.
+func TestStashPatchLoadDoesNotRelist(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []string{"back", "ref change"} {
+		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
+			s := NewStash(uitest.NewCommon(t, context.Background(), nil, nil))
+			s.SetSize(80, 40)
+			s.Update(RefMsg{gen: 1})
+			s.Update(StashListMsg{stashes: []*gitm.Stash{
+				{Index: 0, Message: "first"},
+				{Index: 1, Message: "second"},
+			}, gen: 1})
+			s.list.Select(1)
+			s.Update(selector.SelectMsg{IdentifiableItem: s.list.SelectedItem()})
+			if tc == "back" {
+				s.Update(GoBackMsg{})
+				s.list.Select(1)
+			}
+			cmd := s.Update(RefMsg{gen: 2})
+			for _, m := range runCmd(cmd) {
+				if _, ok := m.(StashListMsg); ok {
+					t.Fatalf("the ref change started a list load: %v", m)
+				}
+			}
+			if s.list.Index() != 1 || s.state != stashStateList {
+				t.Errorf("cursor %d, state %v: want cursor 1 on the list", s.list.Index(), s.state)
+			}
+		})
+	}
+}
+
+// A failed list load is requested again with the next ref, and a failed
+// patch load is not.
+func TestStashErrorRetries(t *testing.T) {
+	t.Parallel()
+	newStash := func(t *testing.T) *Stash {
+		s := NewStash(uitest.NewCommon(t, context.Background(), nil, nil))
+		s.SetSize(80, 40)
+		return s
+	}
+	t.Run("list", func(t *testing.T) {
+		t.Parallel()
+		s := newStash(t)
+		s.Update(RefMsg{gen: 1})
+		s.Update(errorMsg{err: errors.New("list failed"), to: paneStash})
+		findMsg[StashListMsg](t, runCmd(s.Update(RefMsg{gen: 2})))
+	})
+	t.Run("patch", func(t *testing.T) {
+		t.Parallel()
+		s := newStash(t)
+		s.Update(RefMsg{gen: 1})
+		s.Update(StashListMsg{stashes: []*gitm.Stash{{Index: 0, Message: "first"}}, gen: 1})
+		s.Update(selector.SelectMsg{IdentifiableItem: s.list.SelectedItem()})
+		s.Update(errorMsg{err: errors.New("patch failed"), to: paneStash})
+		for _, m := range runCmd(s.Update(RefMsg{gen: 2})) {
+			if _, ok := m.(StashListMsg); ok {
+				t.Fatalf("a patch error made the ref change list the stashes: %v", m)
+			}
+		}
+	})
 }

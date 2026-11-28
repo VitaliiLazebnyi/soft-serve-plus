@@ -70,10 +70,10 @@ type Stash struct {
 	// stop a message already sent.
 	patch int
 	// loaded reports whether the stashes of repo were requested, and
-	// pending whether a load is in flight. The stashes are the
+	// listPending whether the list load is in flight. The stashes are the
 	// repository's, not the ref's, so a new ref lists them again only when
 	// a load in flight is dropped by the new generation.
-	loaded, pending bool
+	loaded, listPending bool
 }
 
 // NewStash creates a new stash model.
@@ -174,7 +174,7 @@ func (s *Stash) Init() tea.Cmd {
 	s.clearPatch()
 	s.patchLoad.Stop()
 	s.patch++
-	s.loaded, s.pending = true, true
+	s.loaded, s.listPending = true, true
 	return s.fetchStashCmd()
 }
 
@@ -192,7 +192,7 @@ func (s *Stash) Update(msg tea.Msg) tea.Cmd {
 		// A load still running carries the previous generation, so the
 		// repository page drops its result: start it again for this one.
 		// Otherwise the list, the cursor and an open patch stay.
-		if !s.loaded || s.pending {
+		if !s.loaded || s.listPending {
 			s.list.Select(0)
 			cmds = append(cmds, s.Init())
 		}
@@ -228,8 +228,10 @@ func (s *Stash) Update(msg tea.Msg) tea.Cmd {
 		// The list or a patch failed to load: leave the loading view. A
 		// list that failed leaves the previous ref's stashes behind:
 		// clear them, and list again with the next ref.
-		s.pending = false
 		if s.state == stashStateLoading && s.currentPatch.Diff == nil {
+			// Only the list loads in this state: a patch is requested from
+			// the list, and is rendered with its Diff set.
+			s.listPending = false
 			s.loaded = false
 			cmds = append(cmds, s.list.SetItems(nil))
 		}
@@ -237,7 +239,7 @@ func (s *Stash) Update(msg tea.Msg) tea.Cmd {
 			s.state = stashStateList
 		}
 	case StashListMsg:
-		s.pending = false
+		s.listPending = false
 		s.state = stashStateList
 		items := make([]selector.IdentifiableItem, len(msg.stashes))
 		for i, stash := range msg.stashes {
@@ -249,7 +251,6 @@ func (s *Stash) Update(msg tea.Msg) tea.Cmd {
 			// The patch was left, or another one asked for, since.
 			break
 		}
-		s.pending = false
 		s.currentPatch = msg
 		if msg.Diff == nil {
 			s.vp.SetContent("")
@@ -377,7 +378,6 @@ func (s *Stash) fetchStashCmd() tea.Cmd {
 // stash.
 func (s *Stash) fetchStashPatchCmd() tea.Cmd {
 	s.patch++
-	s.pending = true
 	repo, index, patch, gen := s.repo, s.list.Index(), s.patch, s.gen
 	ctx := s.patchLoad.Start(s.common.Context())
 	return func() tea.Msg {
