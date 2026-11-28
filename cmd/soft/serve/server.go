@@ -433,9 +433,9 @@ func waitAtLeast(ctx context.Context, d time.Duration) (context.Context, context
 // deadline or for drainTimeout, whichever ends first; what still runs then
 // is closed, which is logged but not an error. The cancelled cron jobs are
 // waited for until the drain's end, and for at least jobsTimeout. The
-// cancelled imports' cleanup and the background webhook
-// deliveries are then waited for within their own budget,
-// backend.ShutdownDeliveryTimeout; with ctx already done, as for Close,
+// cancelled imports' cleanup, the post-push work of pushes still in flight
+// and the background webhook deliveries are then waited for within their own
+// budget, backend.ShutdownDeliveryTimeout; with ctx already done, as for Close,
 // they are not waited for. Each server's error is logged; they are returned
 // joined. The servers that were never built are skipped, so it also stops a
 // server NewServer failed to finish.
@@ -540,15 +540,20 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	// already queued or running get their own budget, which is separate from
 	// the caller's drain deadline for the HTTP and SSH servers. The stopped
 	// imports are waited for first, within the same budget, since cleaning
-	// up a registered one queues a repository delete event.
+	// up a registered one queues a repository delete event, and then the
+	// post-push work, which queues the events of a push.
 	// An abort that is already done, as Close's, waits for nothing; the
 	// queue is still closed, so no new delivery starts.
 	if s.Backend != nil && abort.Err() != nil {
+		s.Backend.WaitForAfterPush(abort)
 		s.Backend.StopDeliveries()
 	} else if s.Backend != nil {
 		dctx, cancel := context.WithTimeout(abort, backend.ShutdownDeliveryTimeout)
 		defer cancel()
 		s.Backend.WaitForImports(dctx)
+		// A push whose handler outlived the drain still queues its webhook
+		// events, which the wait for the deliveries then covers.
+		s.Backend.WaitForAfterPush(dctx)
 		s.Backend.WaitForDeliveries(dctx)
 	}
 	return errors.Join(errs...)

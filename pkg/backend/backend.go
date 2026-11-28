@@ -41,11 +41,19 @@ type Backend struct {
 	// tracks them so shutdown can wait for them.
 	deliveries *deliveryQueue
 
+	// afterPushes counts the AfterPush calls in flight, so shutdown can wait
+	// for them before it closes the delivery queue and the database.
+	afterPushes afterPushGate
+
 	// webhooks builds, sends and records the webhook events.
 	webhooks *webhook.Sender
 
 	// imports counts the imports in flight and cancels them at shutdown.
 	imports *importTracker
+
+	// afterPushStarted, when a test sets it, runs in AfterPush once it is
+	// counted as in flight.
+	afterPushStarted func()
 
 	// afterRegister, when a test sets it, runs once registerRepository has
 	// committed a new repository.
