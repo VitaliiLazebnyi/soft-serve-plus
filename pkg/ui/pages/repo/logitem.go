@@ -33,7 +33,10 @@ func (i LogItem) Hash() string {
 // Title returns the item title. Implements list.DefaultItem.
 func (i LogItem) Title() string {
 	if i.Commit != nil {
-		return termtext.Text(strings.Split(i.Commit.Message, "\n")[0])
+		// Cut, not Split: every visible row asks on every render, and the
+		// message may be long.
+		title, _, _ := strings.Cut(i.Commit.Message, "\n")
+		return termtext.Text(title)
 	}
 	return ""
 }
