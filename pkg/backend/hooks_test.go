@@ -556,3 +556,85 @@ func TestAfterPushBothShasZeroIsCreate(t *testing.T) {
 		t.Fatalf("e.deliveredEvents(t, id) = %v, want %v", got, want)
 	}
 }
+
+// A push whose post-push work is still running when shutdown starts has its
+// webhook events queued, and then sent, before shutdown ends: the wait for the
+// post-push work comes before the one for the deliveries, which close the
+// queue. Without it the events find the queue closed and are lost.
+func TestShutdownWaitsForAfterPushInFlight(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	id := e.seedHook(t, webhook.EventBranchTagCreate, webhook.EventPush)
+	commit := makeCommit(t, e.be.repoPath("repo"))
+
+	started, release := make(chan struct{}), make(chan struct{})
+	e.be.afterPushStarted = func() {
+		close(started)
+		<-release
+	}
+	pushed := make(chan struct{})
+	go func() {
+		defer close(pushed)
+		e.be.AfterPush(e.ctx, e.repo, e.admin, []hooks.HookArg{{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/main"}})
+	}()
+	<-started
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		e.be.WaitForAfterPush(ctx)
+		e.be.WaitForDeliveries(ctx)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("shutdown ended while the post-push work was running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if e.be.deliveries.closedForTest() {
+		t.Fatal("the delivery queue closed while the post-push work was running")
+	}
+	close(release)
+	select {
+	case <-stopped:
+	case <-time.After(time.Minute):
+		t.Fatal("timed out waiting for shutdown")
+	}
+	<-pushed
+
+	if got, want := e.deliveredEvents(t, id), ([]webhook.Event{webhook.EventBranchTagCreate, webhook.EventPush}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("e.deliveredEvents(t, id) = %v, want %v", got, want)
+	}
+}
+
+// Once the wait for the post-push work is over, a push's work does nothing
+// but log, and does not block shutdown; a wait that runs out of time gives up
+// and closes the gate all the same.
+func TestAfterPushAfterShutdownIsRefused(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	id := e.seedHook(t, webhook.EventPush)
+	commit := makeCommit(t, e.be.repoPath("repo"))
+
+	// A call that never ends, and a wait that is already out of time.
+	if !e.be.afterPushes.begin() {
+		t.Fatal("the gate was closed at the start")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e.be.WaitForAfterPush(ctx)
+	if !strings.Contains(e.logs.String(), "shutting down with push work still running") {
+		t.Errorf("no warning about the work left in the log:\n%s", e.logs.String())
+	}
+	e.be.afterPushes.end()
+
+	e.be.AfterPush(e.ctx, e.repo, e.admin, []hooks.HookArg{{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/main"}})
+	e.be.WaitForDeliveries(e.ctx)
+	if got := e.deliveredEvents(t, id); len(got) != 0 {
+		t.Errorf("a push after shutdown sent %v", got)
+	}
+	if !strings.Contains(e.logs.String(), "push work skipped: server is shutting down") {
+		t.Errorf("no line about the skipped push work in the log:\n%s", e.logs.String())
+	}
+}

@@ -20,6 +20,7 @@ docker run \
   --publish 23232:23232 \
   --publish 9418:9418 \
   --init \
+  --stop-timeout 90 \
   -e SOFT_SERVE_INITIAL_ADMIN_KEYS="YOUR_ADMIN_KEY_HERE" \
   --restart unless-stopped \
   ghcr.io/vitaliilazebnyi/soft-serve-plus:latest
@@ -34,6 +35,7 @@ services:
     image: ghcr.io/vitaliilazebnyi/soft-serve-plus:latest
     container_name: soft-serve-plus
     init: true
+    stop_grace_period: 90s
     volumes:
       - /path/to/data:/soft-serve
     ports:
@@ -47,6 +49,13 @@ services:
 
 For why the examples use `--init` and `init: true`, see
 [Reaping background git processes](#reaping-background-git-processes).
+
+The stop timeout gives the server time to shut down. On SIGTERM it lets clones
+and pushes in flight finish for 5 seconds, waits at least 10 seconds for
+running scheduled jobs, and then waits up to 60 seconds for the post-push work
+and the queued webhook deliveries. Docker's default of 10 seconds would kill it
+(SIGKILL) first and lose those deliveries. The 90 seconds cover the whole
+shutdown, as the Systemd unit's default does.
 
 The container runs Soft Serve Plus as the unprivileged `soft` user (UID and GID
 `1000`), so the data directory must be writable by that user. A new named volume
@@ -202,6 +211,10 @@ command: ["/sbin/tini", "-s", "--", "/usr/local/bin/soft", "serve"]
 or set `shareProcessNamespace: true` on the pod, which makes the pod's pause
 container PID 1 and the reaper. Otherwise `soft` falls back to supervising
 itself as described above.
+
+Set `terminationGracePeriodSeconds: 90` in the pod spec, for the same reason as
+the Docker stop timeout above: Kubernetes sends SIGKILL after 30 seconds by
+default, which can cut off the shutdown's wait for webhook deliveries.
 
 ### Automatic maintenance runs in the foreground
 

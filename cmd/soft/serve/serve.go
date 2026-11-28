@@ -44,16 +44,36 @@ func NewCommand(load cmd.Loader) *cobra.Command {
 // runServe starts the server env describes and serves until it stops or a
 // signal stops it, then shuts it down. With syncHooks it first regenerates
 // the hooks of every repository.
+//
+// The signals are taken first, so none of them kills the process during the
+// start-up: a stop signal leaves between the steps, through the normal close
+// path. A SIGHUP before NewServer is ignored: NewServer loads the
+// certificates afterwards, so there is nothing for it to reload. One after
+// NewServer is kept, and the reload happens once the server serves (see
+// waitForStop).
 func runServe(ctx context.Context, env *cmd.Env, syncHooks bool) error {
+	sigs := notifySignals()
+	defer sigs.stop()
+	return serveWithSignals(ctx, env, syncHooks, sigs)
+}
+
+// serveWithSignals is runServe with the signals it takes from sigs.
+func serveWithSignals(ctx context.Context, env *cmd.Env, syncHooks bool, sigs *signals) error {
 	// Use the config the database and backend were set up with,
 	// so hooks and directories land under the same data path.
 	cfg := env.Config
 	if err := prepareDataPath(cfg, env.Logger); err != nil {
 		return err
 	}
+	if sigs.stopRequested(env.Logger, true) {
+		return nil
+	}
 
 	if err := migrate.Migrate(ctx, env.DB, cfg, env.Logger); err != nil {
 		return fmt.Errorf("migration error: %w", err)
+	}
+	if sigs.stopRequested(env.Logger, true) {
+		return nil
 	}
 	// Reconcile initial_admin_keys on every start, not only on the
 	// first migration, so keys added to the config later become
@@ -61,10 +81,17 @@ func runServe(ctx context.Context, env *cmd.Env, syncHooks bool) error {
 	if err := migrate.SyncAdminKeys(ctx, env.DB, cfg, env.Logger); err != nil {
 		return fmt.Errorf("sync initial admin keys: %w", err)
 	}
+	if sigs.stopRequested(env.Logger, true) {
+		return nil
+	}
 
 	s, err := NewServer(ctx, cfg, env.DB, env.Store, env.Backend, env.Logger)
 	if err != nil {
 		return fmt.Errorf("start server: %w", err)
+	}
+	if sigs.stopRequested(env.Logger, false) {
+		_ = s.Close()
+		return nil
 	}
 
 	if syncHooks {
@@ -72,16 +99,18 @@ func runServe(ctx context.Context, env *cmd.Env, syncHooks bool) error {
 			_ = s.Close()
 			return fmt.Errorf("initialize hooks: %w", err)
 		}
+		if sigs.stopRequested(env.Logger, false) {
+			_ = s.Close()
+			return nil
+		}
 	}
-
-	sigs := notifySignals()
-	defer sigs.stop()
 
 	// Test builds add an endpoint that stops the server, since
 	// Windows doesn't support signals. Release builds don't have it.
 	testStop := make(chan struct{})
 	s.HTTPServer.Server.Handler = withTestStop(s.HTTPServer.Server.Handler, testStop)
 
+	s.logger.Debug("start-up steps done, starting the servers")
 	started := make(chan error, 1)
 	go func(ctx context.Context) {
 		started <- s.Start(ctx)
@@ -166,6 +195,28 @@ func notifySignals() *signals {
 func (s *signals) stop() {
 	signal.Stop(s.term)
 	signal.Stop(s.hup)
+}
+
+// stopRequested reports whether a stop signal has come, which it takes, and
+// logs. With dropHUP it also takes and drops the SIGHUPs that have come, which
+// is right only before NewServer, whose loading of the certificates comes
+// after them; later a SIGHUP stays, one slot, for waitForStop to reload on.
+func (s *signals) stopRequested(logger *log.Logger, dropHUP bool) bool {
+	for {
+		var hup chan os.Signal
+		if dropHUP {
+			hup = s.hup
+		}
+		select {
+		case <-hup:
+			logger.Debug("ignoring SIGHUP: the server is starting")
+		case sig := <-s.term:
+			logger.Info("received signal while starting, stopping", "signal", sig)
+			return true
+		default:
+			return false
+		}
+	}
 }
 
 // waitForStop waits until the server stops by itself, and returns its

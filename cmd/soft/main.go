@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -166,9 +167,10 @@ func main() {
 // loadServerConfig, and a hook here, from the file the server writes for
 // hooks. Any other command, such as --version, man or a local browse,
 // reads neither.
-func run(ctx context.Context, args []string) int {
+func run(ctx context.Context, args []string) (status int) {
 	rootCmd.SetArgs(args)
-	if isHookCommand(args) {
+	isHook := isHookCommand(args)
+	if isHook {
 		f, ok := loadHookEnv(hookEnv)
 		if !ok {
 			return 1
@@ -176,14 +178,44 @@ func run(ctx context.Context, args []string) int {
 		if f != nil {
 			defer f.Close() //nolint: errcheck
 		}
+		// A panic would print its stack, with server paths, to the
+		// client, as "remote:" lines. It goes to the hook log instead; this
+		// runs before the log is closed.
+		defer func() {
+			if r := recover(); r != nil {
+				log.Error("hook: panic", "panic", r, "stack", string(debug.Stack()))
+				_, _ = fmt.Fprintln(rootCmd.ErrOrStderr(), errHookInternal)
+				status = 1
+			}
+		}()
 	}
 
 	// GOMAXPROCS is left to the runtime, which follows the cgroup CPU limit.
 
+	// A hook's stderr is relayed to the git client as "remote:" lines, so
+	// cobra's "Error:" line, which can quote server paths, is off for it.
+	rootCmd.SilenceErrors = isHook
 	if err := rootCmd.ExecuteContext(ctx); err != nil {
+		if isHook {
+			reportHookError(err)
+		}
 		return 1
 	}
 	return 0
+}
+
+// reportHookError tells the client why a hook command failed. The details go
+// to the hook log, and the client is told only that the server failed. A
+// custom hook that exited with a status said what it had to itself; the
+// exit status of soft is what rejects the push.
+func reportHookError(err error) {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		log.Error("hook: the custom hook failed", "err", err)
+		return
+	}
+	log.Error("hook: failed", "err", err)
+	_, _ = fmt.Fprintln(rootCmd.ErrOrStderr(), errHookInternal)
 }
 
 // loadServerConfig is the cmd.Loader of serve and admin's subcommands: it

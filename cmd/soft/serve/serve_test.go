@@ -9,8 +9,11 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/soft-serve/cmd"
 
@@ -18,6 +21,8 @@ import (
 	"github.com/charmbracelet/soft-serve/pkg/config"
 	"github.com/charmbracelet/soft-serve/pkg/db"
 	"github.com/charmbracelet/soft-serve/pkg/db/migrate"
+	"github.com/charmbracelet/soft-serve/pkg/hooks"
+	"github.com/charmbracelet/soft-serve/pkg/proto"
 )
 
 // When the server fails to start, "soft serve" still shuts it down and
@@ -336,4 +341,245 @@ func testLoad(cfg *config.Config) (cmd.Loader, func() bool) {
 		return cfg, log.New(io.Discard), func() error { closed.Store(true); return nil }, nil
 	}
 	return load, closed.Load
+}
+
+// testSignals returns the channels of notifySignals without registering them
+// with the process, so a test sends the signals itself.
+func testSignals() *signals {
+	return &signals{term: make(chan os.Signal, 2), hup: make(chan os.Signal, 1)}
+}
+
+// A stop signal that has come, and the SIGHUPs, are taken between the
+// start-up steps: SIGHUP is ignored, with a debug line, and the stop is
+// reported once.
+func TestSignalsStopRequested(t *testing.T) {
+	var out strings.Builder
+	logger := log.New(&out)
+	logger.SetLevel(log.DebugLevel)
+	sigs := testSignals()
+	if sigs.stopRequested(logger, true) {
+		t.Fatal("a stop was requested with no signal")
+	}
+	sigs.hup <- syscall.SIGHUP
+	if sigs.stopRequested(logger, true) {
+		t.Fatal("SIGHUP asked for a stop")
+	}
+	if len(sigs.hup) != 0 || !strings.Contains(out.String(), "ignoring SIGHUP") {
+		t.Errorf("SIGHUP was not taken and logged: %d left, log %q", len(sigs.hup), out.String())
+	}
+	// After NewServer the SIGHUP stays for the reload.
+	sigs.hup <- syscall.SIGHUP
+	if sigs.stopRequested(logger, false) || len(sigs.hup) != 1 {
+		t.Fatalf("a SIGHUP was taken or asked for a stop: %d left", len(sigs.hup))
+	}
+	sigs.term <- syscall.SIGTERM
+	if !sigs.stopRequested(logger, true) {
+		t.Fatal("SIGTERM did not ask for a stop")
+	}
+	if len(sigs.term) != 0 {
+		t.Errorf("%d stop signals left", len(sigs.term))
+	}
+}
+
+// A stop signal during the start-up leaves through the normal close path,
+// with no error, before the next step runs and without the server ever
+// serving: whether it is there from the start or comes while a step runs,
+// which the log line of that step sends. A SIGHUP does not stop the start.
+func TestServeStopsOnSignalWhileStarting(t *testing.T) {
+	const (
+		migrating = "running migration"          // written by the migrations
+		built     = "cron job disabled"          // written by NewServer
+		hooksStep = "skipping the hooks"         // written by InitializeHooks for the repository below
+		synced    = "ignored initial_admin_keys" // written by SyncAdminKeys for the junk key below
+		serving   = "starting the servers"       // written by serveWithSignals just before Start
+	)
+	for _, tc := range []struct {
+		name      string
+		syncHooks bool
+		// at is the log line that sends sig; empty sends it before the start.
+		at  string
+		sig syscall.Signal
+		// absent are what the log must not have: the steps after the stop,
+		// and the servers' start.
+		absent []string
+	}{
+		{"before", false, "", syscall.SIGTERM, []string{migrating, synced, built, serving}},
+		{"during migrations", false, migrating, syscall.SIGTERM, []string{synced, built, serving}},
+		{"after the admin keys", false, synced, syscall.SIGTERM, []string{built, serving}},
+		{"after NewServer", true, built, syscall.SIGTERM, []string{hooksStep, serving}},
+		{"after the hooks", true, hooksStep, syscall.SIGTERM, []string{serving}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sigs, logs, closed, env, cfg := newStartingEnv(t, tc.at, tc.sig, tc.syncHooks)
+			if tc.at == "" {
+				sigs.term <- tc.sig
+			}
+			if err := serveWithSignals(context.Background(), env, tc.syncHooks, sigs); err != nil {
+				t.Fatalf("serve returned %v on a stop signal, want nil", err)
+			}
+			if err := env.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !closed.Load() {
+				t.Error("the log was left open")
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(logs.String(), absent) {
+					t.Errorf("the log has %q, so the start went on after the stop signal:\n%s", absent, logs.String())
+				}
+			}
+			// No server was started: its ports are free.
+			for _, addr := range []string{cfg.SSH.ListenAddr, cfg.HTTP.ListenAddr} {
+				l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
+				if err != nil {
+					t.Errorf("%s is taken: %v", addr, err)
+					continue
+				}
+				_ = l.Close()
+			}
+		})
+	}
+
+	// A SIGHUP while starting is ignored: the server goes on to serve, and
+	// stops on the SIGTERM sent when the first one starts.
+	t.Run("SIGHUP", func(t *testing.T) {
+		sigs, logs, _, env, _ := newStartingEnv(t, migrating, syscall.SIGHUP, false)
+		var once sync.Once
+		sendHUP := logs.onWrite
+		logs.onWrite = func(p []byte) {
+			sendHUP(p)
+			if strings.Contains(string(p), serving) {
+				once.Do(func() { sigs.term <- syscall.SIGTERM })
+			}
+		}
+		if err := serveWithSignals(context.Background(), env, false, sigs); err != nil {
+			t.Fatalf("serve returned %v, want nil", err)
+		}
+		if !strings.Contains(logs.String(), serving) {
+			t.Errorf("a SIGHUP stopped the start; the log:\n%s", logs.String())
+		}
+		if !strings.Contains(logs.String(), "ignoring SIGHUP") {
+			t.Errorf("the SIGHUP was not taken between the steps; the log:\n%s", logs.String())
+		}
+	})
+}
+
+// A SIGHUP that comes after NewServer, which has loaded the certificates, is
+// not lost: the server reloads them once it serves.
+func TestServeReloadsOnSIGHUPAfterNewServer(t *testing.T) {
+	sigs, logs, _, env, _ := newStartingEnv(t, "skipping the hooks", syscall.SIGHUP, true)
+	var once sync.Once
+	sendHUP := logs.onWrite
+	logs.onWrite = func(p []byte) {
+		sendHUP(p)
+		if strings.Contains(string(p), "starting the servers") {
+			once.Do(func() {
+				// Let the reload happen before the stop.
+				go func() {
+					for i := 0; i < 3000 && !strings.Contains(logs.String(), "reloading TLS certificates"); i++ {
+						time.Sleep(time.Millisecond)
+					}
+					sigs.term <- syscall.SIGTERM
+				}()
+			})
+		}
+	}
+	if err := serveWithSignals(context.Background(), env, true, sigs); err != nil {
+		t.Fatalf("serve returned %v, want nil", err)
+	}
+	if !strings.Contains(logs.String(), "reloading TLS certificates") {
+		t.Errorf("the SIGHUP after NewServer was dropped; the log:\n%s", logs.String())
+	}
+}
+
+// signalLog is a log buffer that calls onWrite, when set, with each write,
+// and a mutex guards it.
+type signalLog struct {
+	mu      sync.Mutex
+	buf     strings.Builder
+	onWrite func([]byte)
+}
+
+func (l *signalLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	l.buf.Write(p)
+	hook := l.onWrite
+	l.mu.Unlock()
+	if hook != nil {
+		hook(p)
+	}
+	return len(p), nil
+}
+
+func (l *signalLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// newStartingEnv returns what serveWithSignals runs with: injected signals,
+// the log (also a trigger: the first write that has at sends sig), whether
+// the Env's log was closed, the Env and its config. With syncHooks a repository
+// whose directory is missing makes the hooks step log.
+func newStartingEnv(t *testing.T, at string, sig syscall.Signal, syncHooks bool) (*signals, *signalLog, *atomic.Bool, *cmd.Env, *config.Config) {
+	t.Helper()
+	t.Setenv("SOFT_SERVE_DATA_PATH", t.TempDir())
+	cfg := config.DefaultConfig()
+	cfg.InitialAdminKeys = []string{"not a key"} // SyncAdminKeys logs that it ignores it
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.SSH.ListenAddr = loopbackAddr()
+	cfg.Git.ListenAddr = loopbackAddr()
+	cfg.HTTP.ListenAddr = loopbackAddr()
+	cfg.Stats.ListenAddr = loopbackAddr()
+	// NewServer logs that the job is off, which the tests wait for.
+	cfg.Jobs.MirrorPull = ""
+	sigs := testSignals()
+	logs := &signalLog{}
+	closed := &atomic.Bool{}
+	armed := !syncHooks // with syncHooks, armed once the repository is set up
+	var once sync.Once
+	logs.onWrite = func(p []byte) {
+		if at != "" && armed && strings.Contains(string(p), at) {
+			once.Do(func() {
+				if sig == syscall.SIGHUP {
+					sigs.hup <- sig
+				} else {
+					sigs.term <- sig
+				}
+			})
+		}
+	}
+	load := func() (*config.Config, *log.Logger, func() error, error) {
+		logger := log.New(logs)
+		logger.SetLevel(log.DebugLevel)
+		return cfg, logger, func() error { closed.Store(true); return nil }, nil
+	}
+	env, err := cmd.OpenEnv(context.Background(), load, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Close() })
+	if syncHooks {
+		ctx := context.Background()
+		if err := migrate.Migrate(ctx, env.DB, cfg, env.Logger); err != nil {
+			t.Fatal(err)
+		}
+		if err := migrate.SyncAdminKeys(ctx, env.DB, cfg, env.Logger); err != nil {
+			t.Fatal(err)
+		}
+		owner, err := env.Backend.DefaultAdmin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.Backend.CreateSystemRepository(ctx, "gone", owner, proto.RepositoryOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(hooks.RepoPath(cfg, "gone")); err != nil {
+			t.Fatal(err)
+		}
+		armed = true
+	}
+	return sigs, logs, closed, env, cfg
 }
