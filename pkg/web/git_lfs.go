@@ -102,6 +102,21 @@ func lfsBodyTooLarge(w http.ResponseWriter, r *http.Request, logger *log.Logger,
 	return true
 }
 
+// refuseLFSMirrorWrite answers 403 with the LFS JSON error, and reports true,
+// when the repository of gr is a mirror: a write to its LFS storage (an
+// upload batch, an upload, a verify, a new lock) is refused as a push to it
+// is. Only a caller allowed to write gets here, so the answer reveals
+// nothing it could not read from the repository. The server's own mirror
+// sync stores objects without this route. Removing a lock stays allowed.
+func refuseLFSMirrorWrite(w http.ResponseWriter, gr *gitRequest) bool {
+	if gr.repo == nil || !gr.repo.IsMirror() {
+		return false
+	}
+	gr.logger.Info("refusing LFS write to a mirror", "repo", gr.name)
+	renderJSON(w, gr.logger, http.StatusForbidden, lfs.ErrorResponse{Message: proto.ErrMirrorReadOnly.Error()})
+	return true
+}
+
 // serviceLfsBatch handles a Git LFS batch request. The request's ref is
 // ignored: objects belong to the repository, not to a ref.
 // https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md
@@ -169,6 +184,9 @@ func (s *server) serviceLfsBatch(w http.ResponseWriter, r *http.Request, gr *git
 		// Check authorization
 		if gr.level < access.ReadWriteAccess {
 			denyLFSWrite(w, r, gr)
+			return
+		}
+		if refuseLFSMirrorWrite(w, gr) {
 			return
 		}
 		objects, err = batch.upload(batchRequest.Objects)
@@ -447,6 +465,9 @@ func (s *server) serviceLfsBasicDownload(w http.ResponseWriter, r *http.Request,
 // serviceLfsBasicUpload receives and stores an object.
 // PUT: /<repo>.git/info/lfs/objects/basic/<oid>
 func (s *server) serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request, gr *gitRequest) {
+	if refuseLFSMirrorWrite(w, gr) {
+		return
+	}
 	if !hasMediaType(r, "application/octet-stream") {
 		renderJSON(w, gr.logger, http.StatusUnsupportedMediaType, lfs.ErrorResponse{
 			Message: "invalid content type",
@@ -534,6 +555,9 @@ func (s *server) serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request, g
 // serviceLfsBasicVerify checks that an uploaded object is stored.
 // POST: /<repo>.git/info/lfs/objects/basic/verify
 func (s *server) serviceLfsBasicVerify(w http.ResponseWriter, r *http.Request, gr *gitRequest) {
+	if refuseLFSMirrorWrite(w, gr) {
+		return
+	}
 	if !lfsMediaTypes(w, r, gr.logger) {
 		return
 	}

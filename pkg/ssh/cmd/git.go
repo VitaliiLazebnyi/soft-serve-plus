@@ -572,6 +572,13 @@ func (cmds *Commands) runLFS(cmd *cobra.Command, args []string, service gitserve
 		return err
 	}
 
+	// A mirror's LFS objects come from its remote through the server's own
+	// sync, so no upload token is issued for it. git-lfs-transfer, whose
+	// session also carries unlock, refuses the writes one by one.
+	if service == gitserve.LFSAuthenticateService && operation == lfs.OperationUpload && r.repo.IsMirror() {
+		return proto.ErrMirrorReadOnly
+	}
+
 	counter, seconds := lfsTransferCounter, lfsTransferSeconds
 	run := func() error {
 		deps := sshlfs.TransferDeps{

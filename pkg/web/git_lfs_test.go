@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"charm.land/log/v2"
+	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/db"
 	"github.com/charmbracelet/soft-serve/pkg/db/models"
 	"github.com/charmbracelet/soft-serve/pkg/lfs"
@@ -1775,4 +1776,102 @@ func TestLFSLocksNameOwnersWithoutLookups(t *testing.T) {
 	if n := cs.userLookups.Load(); n != 0 {
 		t.Errorf("owner lookups = %d, want 0", n)
 	}
+}
+
+// TestLFSMirrorRefusesWrites checks that a caller allowed to write gets a 403
+// LFS JSON error carrying ErrMirrorReadOnly from every route that adds to a
+// mirror's LFS storage (upload batch, upload, verify, lock create), while
+// reads, download batches, lock lists and unlock still work, and that
+// turning mirroring off lets uploads through again.
+func TestLFSMirrorRefusesWrites(t *testing.T) {
+	t.Parallel()
+	e := newLFSUploadEnv(t)
+	ctx, be := e.ctx, e.env.be
+	owner := proto.WithUserContext(ctx, mustUser(t, e))
+
+	// A lock made before the repository became a mirror.
+	lock, err := e.datastore.CreateLFSLockForUser(ctx, e.env.dbx, e.repo.ID(), mustUser(t, e).ID(), "a.bin", "refs/heads/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := git.Open(t.Context(), filepath.Join(e.env.cfg.DataPath, "repos", "repo.git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ConfigSet("remote.origin.url", "https://1.1.1.1/x.git"); err != nil {
+		t.Fatal(err)
+	}
+	if err := be.SetMirror(owner, "repo", true); err != nil {
+		t.Fatal(err)
+	}
+
+	const content = "mirror content"
+	oid := sha256Hex(content)
+	do := func(method, url, ct, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+		req.Header.Set("Accept", lfs.MediaType)
+		req.Header.Set("Content-Type", ct)
+		req.Header.Set("Authorization", "token "+e.token)
+		w := httptest.NewRecorder()
+		e.router.ServeHTTP(w, req)
+		return w
+	}
+	batch := func(op string) string {
+		return fmt.Sprintf(`{"operation":%q,"objects":[{"oid":%q,"size":%d}]}`, op, oid, len(content))
+	}
+	const base = "/repo.git/info/lfs/"
+
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"batch upload": do(http.MethodPost, base+"objects/batch", lfs.MediaType, batch(lfs.OperationUpload)),
+		"put":          do(http.MethodPut, base+"objects/basic/"+oid, "application/octet-stream", content),
+		"verify":       do(http.MethodPost, base+"objects/basic/verify", lfs.MediaType, fmt.Sprintf(`{"oid":%q,"size":%d}`, oid, len(content))),
+		"lock create":  do(http.MethodPost, base+"locks", lfs.MediaType, `{"path":"b.bin","ref":{"name":"refs/heads/main"}}`),
+	} {
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: status = %d, want 403: %s", name, w.Code, w.Body)
+			continue
+		}
+		var resp lfs.ErrorResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Message != proto.ErrMirrorReadOnly.Error() {
+			t.Errorf("%s: body = %q (%v), want the LFS error %q", name, w.Body, err, proto.ErrMirrorReadOnly)
+		}
+		if ct := w.Header().Get("Content-Type"); ct != lfs.MediaType {
+			t.Errorf("%s: Content-Type = %q, want %q", name, ct, lfs.MediaType)
+		}
+	}
+	if _, err := os.Stat(e.objectPath(oid)); !os.IsNotExist(err) {
+		t.Errorf("object stored on a mirror (stat err: %v)", err)
+	}
+	if _, err := e.datastore.GetLFSLockForPath(ctx, e.env.dbx, e.repo.ID(), "b.bin"); err == nil {
+		t.Error("lock created on a mirror")
+	}
+
+	// Reads and removing an existing lock stay available.
+	if w := do(http.MethodPost, base+"objects/batch", lfs.MediaType, batch(lfs.OperationDownload)); w.Code != http.StatusOK {
+		t.Errorf("batch download: status = %d, want 200: %s", w.Code, w.Body)
+	}
+	if w := do(http.MethodGet, base+"locks", lfs.MediaType, ""); w.Code != http.StatusOK {
+		t.Errorf("lock list: status = %d, want 200: %s", w.Code, w.Body)
+	}
+	if w := do(http.MethodPost, base+"locks/"+strconv.FormatInt(lock.ID, 10)+"/unlock", lfs.MediaType, `{}`); w.Code != http.StatusOK {
+		t.Errorf("unlock: status = %d, want 200: %s", w.Code, w.Body)
+	}
+
+	if err := be.SetMirror(owner, "repo", false); err != nil {
+		t.Fatal(err)
+	}
+	if w := e.upload(oid, int64(len(content)), strings.NewReader(content)); w.Code != http.StatusOK {
+		t.Errorf("upload after turning mirroring off: status = %d, want 200: %s", w.Code, w.Body)
+	}
+}
+
+// mustUser returns the owner of e's repository.
+func mustUser(t *testing.T, e *lfsUploadEnv) proto.User {
+	t.Helper()
+	u, err := e.env.be.User(e.ctx, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }

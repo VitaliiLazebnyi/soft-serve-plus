@@ -1,0 +1,78 @@
+# vi: set ft=conf
+
+# A mirror's LFS objects come from its remote through the server's own sync,
+# so uploads and new locks are refused on a mirror as pushes are: the SSH
+# git-lfs-authenticate for upload and git-lfs-transfer writes, and the HTTP
+# batch for upload, upload, verify and lock create. Reads, and removing a
+# lock made earlier, still work.
+
+env SOFT_SERVE_HTTP_PUBLIC_URL=http://127.0.0.1:$HTTP_PORT
+env SOFT_SERVE_LFS_SSH_ENABLED=true
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+
+# a source repository on the server itself, so the import needs no network
+soft repo create src
+git clone ssh://localhost:$SSH_PORT/src src
+mkfile ./src/README.md '# Mirror'
+git -C src add -A
+git -C src commit -m 'first'
+git -C src push origin HEAD
+
+soft repo import --mirror mirror ssh://git@127.0.0.1:$SSH_PORT/src
+soft repo mirror mirror
+stdout true
+
+soft token create --expires-in '1h' 'mirror'
+cp stdout tokenfile
+envfile TOKEN=tokenfile
+
+# a lock made over HTTP before mirroring was turned on
+soft repo mirror mirror false
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"path":"old.bin","ref":{"name":"refs/heads/main"}}' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/locks
+stdout '"path":"old.bin"'
+soft repo mirror mirror true
+
+# SSH: no upload token and no upload session writes; download still works
+! soft git-lfs-authenticate mirror upload
+stderr 'repository is a mirror'
+soft git-lfs-authenticate mirror download
+stdout 'Authorization'
+soft git-lfs-transfer mirror download
+stdout '000eversion=1\n000clocking\n0000'
+
+# HTTP: writes are refused with the LFS JSON error
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"operation":"upload","objects":[{"oid":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","size":3}]}' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/objects/batch
+stdout 'repository is a mirror'
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"path":"new.bin","ref":{"name":"refs/heads/main"}}' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/locks
+stdout 'repository is a mirror'
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"oid":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","size":3}' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/objects/basic/verify
+stdout 'repository is a mirror'
+curl -XPUT -H 'Content-Type: application/octet-stream' -d 'foo' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/objects/basic/2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+stdout 'repository is a mirror'
+
+# reads and removing the earlier lock still work
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"operation":"download","objects":[{"oid":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae","size":3}]}' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/objects/batch
+! stdout 'repository is a mirror'
+curl -H 'Accept: application/vnd.git-lfs+json' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/locks
+stdout 'old.bin'
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{}' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/locks/1/unlock
+stdout '"path":"old.bin"'
+curl -H 'Accept: application/vnd.git-lfs+json' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/locks
+! stdout 'old.bin'
+
+# once mirroring is off, uploads work again
+soft repo mirror mirror false
+soft git-lfs-authenticate mirror upload
+stdout 'Authorization'
+curl -XPUT -H 'Content-Type: application/octet-stream' -d 'foo' http://$TOKEN@127.0.0.1:$HTTP_PORT/mirror.git/info/lfs/objects/basic/2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+! stdout 'repository is a mirror'
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

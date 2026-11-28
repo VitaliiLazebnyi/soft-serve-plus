@@ -3,6 +3,7 @@ package sshlfs
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"path/filepath"
 	"strings"
@@ -23,7 +24,33 @@ func (lfsAuthUser) Username() string { return "alice" }
 
 type lfsAuthRepo struct{ proto.Repository }
 
-func (lfsAuthRepo) Name() string { return "repo" }
+func (lfsAuthRepo) Name() string   { return "repo" }
+func (lfsAuthRepo) IsMirror() bool { return false }
+
+type lfsAuthMirror struct{ lfsAuthRepo }
+
+func (lfsAuthMirror) IsMirror() bool { return true }
+
+// No upload token is issued for a mirror; a download token still is.
+func TestLFSAuthenticateMirrorRefusesUpload(t *testing.T) {
+	t.Parallel()
+	cfg := config.DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.SSH.KeyPath = filepath.Join(cfg.DataPath, "host_key")
+	tokens := testSigner(t, cfg)
+
+	var out bytes.Buffer
+	err := Authenticate(&out, cfg, tokens, log.New(io.Discard), lfsAuthMirror{}, lfsAuthUser{}, lfs.OperationUpload)
+	if !errors.Is(err, proto.ErrMirrorReadOnly) {
+		t.Errorf("upload: got %v, want ErrMirrorReadOnly", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("a token was written for the refused upload: %q", out.String())
+	}
+	if err := Authenticate(&out, cfg, tokens, log.New(io.Discard), lfsAuthMirror{}, lfsAuthUser{}, lfs.OperationDownload); err != nil {
+		t.Errorf("download: %v", err)
+	}
+}
 
 // The token Authenticate signs is a bearer credential: it goes to the
 // client and never into the logs, even at debug level.

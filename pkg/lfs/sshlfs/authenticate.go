@@ -44,6 +44,10 @@ func Authenticate(out io.Writer, cfg *config.Config, tokens *jwk.Signer, logger 
 		return proto.ErrRepoNotFound
 	}
 
+	if operation == lfs.OperationUpload && repo.IsMirror() {
+		return proto.ErrMirrorReadOnly
+	}
+
 	expiresIn := time.Minute * 5
 	expiresAt := time.Now().Add(expiresIn)
 	j, err := tokens.Sign(user, []string{repo.Name()}, expiresAt)
