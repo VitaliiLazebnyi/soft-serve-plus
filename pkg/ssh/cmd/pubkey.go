@@ -164,7 +164,7 @@ func (cmds *Commands) PubkeyCommand() *cobra.Command {
 				// not said.
 				return errPubkeyTaken
 			}
-			return err
+			return cmds.clientError(ctx, "add public key", err)
 		},
 	}
 
@@ -197,7 +197,7 @@ func (cmds *Commands) PubkeyCommand() *cobra.Command {
 			if errors.Is(err, backend.ErrLastPublicKey) {
 				return errRemoveLastKey
 			}
-			return err
+			return cmds.clientError(ctx, "remove public key", err)
 		},
 	}
 
