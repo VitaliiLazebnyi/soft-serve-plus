@@ -94,6 +94,9 @@ func newSlowSource(t *testing.T, size int) string {
 // The stall watcher is driven by a real git here, not by a fake that writes
 // files: a remote that sends a few bytes a second leaves the pack growing at
 // every sample, so only the rate stops it, long before the sync's timeout.
+// The repository keeps git's default unpackLimit and the fetch is one blob,
+// which git would unpack into loose objects if the fetch did not ask for a
+// pack.
 func TestFetchMirrorRealGitTrickle(t *testing.T) {
 	t.Parallel()
 	_, cfg, be := newMirrorJobContext(t)
@@ -103,8 +106,6 @@ func TestFetchMirrorRealGitTrickle(t *testing.T) {
 	src := newSlowSource(t, 1<<20)
 	url := slowGitRemote(t, src, 8, 20*time.Millisecond)
 	r := newRepoWithRemotes(t, map[string]string{"origin": url})
-	// Receive into a pack file, as a fetch of more than a few objects does.
-	runGit(t, r.Path, "config", "transfer.unpackLimit", "1")
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -133,8 +134,6 @@ func TestFetchMirrorRealGitSlow(t *testing.T) {
 	// About 50 KB a second: slow, but far above the minimum rate.
 	url := slowGitRemote(t, src, 256, 5*time.Millisecond)
 	r := newRepoWithRemotes(t, map[string]string{"origin": url})
-	// Receive into a pack file, as a fetch of more than a few objects does.
-	runGit(t, r.Path, "config", "transfer.unpackLimit", "1")
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()

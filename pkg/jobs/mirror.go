@@ -146,7 +146,12 @@ func (m *MirrorPull) syncMirror(ctx context.Context, path string, names []string
 		if ctx.Err() != nil {
 			break
 		}
-		if err := m.runGit(ctx, path, env, "fetch", "--prune", "--progress", "--", name, mirrorRefspec); err != nil {
+		// fetch.unpackLimit=1 makes git keep every pack it receives, as it
+		// otherwise does only from 100 objects on. A smaller fetch is
+		// unpacked into loose objects as it arrives, which the stall
+		// watcher does not measure, so a remote trickling a few large
+		// blobs would never be held to the minimum rate.
+		if err := m.runGit(ctx, path, env, "-c", "fetch.unpackLimit=1", "fetch", "--prune", "--progress", "--", name, mirrorRefspec); err != nil {
 			errs = append(errs, fmt.Errorf("fetching remote %q: %w", name, err))
 		}
 	}
