@@ -23,6 +23,14 @@ var errTooManyGitProcesses = errors.New("too many git operations running, try ag
 // thousands of pack builds, each a process of its own. A zero limit turns
 // that check off.
 //
+// Only these transfer services take a place. The short commands that run git
+// to read a repository (repo info, tree, blob, commit, branch and tag) do
+// not, so a limit filled by long fetches never refuses or starves them; each
+// is one process that ends with its session or git-module's one-minute
+// timeout, and the sessions per connection and the connection limits bound
+// how many run at once. git-lfs-transfer and git-lfs-authenticate run no git
+// process.
+//
 // A quarter of each limit is kept for sessions of an account or an admin:
 // anonymous sessions, which need no registered key, may fill the rest and no
 // more, so they cannot lock the accounts out of the server or of their own
