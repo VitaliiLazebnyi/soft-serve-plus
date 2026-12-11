@@ -56,8 +56,12 @@ const connectAttempts = 3
 // connect can time out, at about 7.8 s on macOS.
 // Such a request never reached the server, so running the command again
 // repeats nothing the server saw. git's ssh retries its own connect
-// (ConnectionAttempts in sshConfig).
-var connectFailed = regexp.MustCompile(`(?m)^fatal: (unable to access '[^']*': Failed to connect to \S+ port \d+|unable to connect to \S+:$)`)
+// (ConnectionAttempts in sshConfig), but a stall can outlast all of its
+// attempts, about 23 s on macOS, so ssh's own line for a connect that timed
+// out, "ssh: connect to host 127.0.0.1 port N: Operation timed out" (macOS)
+// or "Connection timed out" (Linux), counts too. A refused connect does not:
+// the server is not listening.
+var connectFailed = regexp.MustCompile(`(?m)^(fatal: (unable to access '[^']*': Failed to connect to \S+ port \d+|unable to connect to \S+:$)|ssh: connect to host \S+ port \d+: (Operation|Connection) timed out\r?$)`)
 
 // execBounded runs name with args as ts.Exec does, through the test binary
 // in runBounded, which kills the command if it has not exited within

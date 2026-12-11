@@ -165,6 +165,7 @@ func TestCommandTimeout(t *testing.T) {
 func TestGitConnectRetry(t *testing.T) {
 	t.Parallel()
 	const refused = `echo "fatal: unable to access 'http://127.0.0.1:1/r/': Failed to connect to 127.0.0.1 port 1 after 7774 ms: Couldn't connect to server" >&2; exit 128`
+	const sshTimedOut = `printf 'ssh: connect to host 127.0.0.1 port 1: Operation timed out\r\nfatal: Could not read from remote repository.\n' >&2; exit 128`
 	const daemonRefused = `printf 'fatal: unable to connect to 127.0.0.1:\n127.0.0.1[0: 127.0.0.1]: errno=Operation timed out\n' >&2; exit 128`
 	for _, tc := range []struct {
 		name, body, script string
@@ -173,6 +174,9 @@ func TestGitConnectRetry(t *testing.T) {
 	}{
 		{"http connect fails twice", `if [ "$(wc -l < "$RUNS")" -lt 3 ]; then ` + refused + `; fi; echo cloned`, "git clone x\nstdout cloned\n", true, connectAttempts},
 		{"daemon connect fails twice", `if [ "$(wc -l < "$RUNS")" -lt 3 ]; then ` + daemonRefused + `; fi; echo cloned`, "git clone x\nstdout cloned\n", true, connectAttempts},
+		{"ssh connect times out twice", `if [ "$(wc -l < "$RUNS")" -lt 3 ]; then ` + sshTimedOut + `; fi; echo fetched`, "git fetch\nstdout fetched\n", true, connectAttempts},
+		{"ssh connect refused", `echo "ssh: connect to host 127.0.0.1 port 1: Connection refused" >&2; exit 128`, "! git fetch\n", true, 1},
+		{"server's message quoting ssh", `echo "remote: ssh: connect to host 127.0.0.1 port 1: Operation timed out" >&2; exit 128`, "! git fetch\n", true, 1},
 		{"connect always fails", refused, "! git clone x\n", true, connectAttempts},
 		{"other failure", `echo "fatal: repository not found" >&2; exit 128`, "! git clone x\n", true, 1},
 		// Only git's own fatal line counts.
