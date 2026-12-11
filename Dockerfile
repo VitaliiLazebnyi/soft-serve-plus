@@ -1,5 +1,5 @@
 # Pinned by digest so a rebuild gets the same base; Dependabot bumps it.
-FROM alpine:3.24@sha256:3f4d6b32e26703c6082839234f43769d5046b3ac7c910033911d1e71d8cd630a
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # git serves the repositories, and runs ssh to mirror over ssh:// URLs; only
 # the OpenSSH client is needed (the server speaks SSH itself). Hooks the server
