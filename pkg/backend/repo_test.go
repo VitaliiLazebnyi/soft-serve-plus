@@ -4938,3 +4938,31 @@ func TestDeleteRepositoryCommitOutcomeUnknownKeepsDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestRepositoryRefusesBackslashNames verifies that Repository does not look
+// a name with a backslash up on disk or in the database, even when a row and
+// a directory of that name exist, as they can on a Unix host.
+func TestRepositoryRefusesBackslashNames(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := context.Background()
+
+	user, err := be.CreateUser(ctx, "someone", proto.UserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{`x\y`, `..\..\x`} {
+		if err := os.MkdirAll(filepath.Join(hooks.ReposPath(cfg), name+".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := be.store.CreateRepo(ctx, be.db, models.Repo{
+			Name:   name,
+			UserID: user.ID(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := be.Repository(ctx, name); !errors.Is(err, proto.ErrRepoNotFound) {
+			t.Fatalf("Repository(%q) = %v, %v; want ErrRepoNotFound", name, r, err)
+		}
+	}
+}
