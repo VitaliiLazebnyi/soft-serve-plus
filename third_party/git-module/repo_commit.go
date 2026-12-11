@@ -166,7 +166,10 @@ func (r *Repository) CatFileCommit(rev string, opts ...CatFileCommitOptions) (*C
 		return nil, err
 	}
 	c.repo = r
-	c.ID = MustIDFromString(commitID)
+	c.ID, err = NewIDFromString(commitID)
+	if err != nil {
+		return nil, err
+	}
 
 	r.cachedCommits.Set(commitID, c)
 	return c, nil
