@@ -22,6 +22,17 @@ func (d *Backend) CreateAccessToken(ctx context.Context, user proto.User, name s
 			return err
 		}
 
+		// The cap is checked after the insert, in the same transaction,
+		// which rolls the insert back if the user is over it (see
+		// CreateWebhook for why the insert comes first).
+		total, err := d.store.LockAndCountAccessTokens(ctx, tx, user.ID(), time.Now())
+		if err != nil {
+			return err
+		}
+		if total > proto.MaxAccessTokensPerUser {
+			return proto.ErrTooManyTokens
+		}
+
 		return nil
 	}); err != nil {
 		return "", err
