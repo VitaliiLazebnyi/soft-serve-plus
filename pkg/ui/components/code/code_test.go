@@ -539,3 +539,18 @@ func TestSetMarkdownContentUsesCallerFlag(t *testing.T) {
 // These tests check chroma's colours, which must not depend on its regex
 // timeout.
 func init() { testregexp.DisableTimeouts() }
+
+// glamour decodes numeric entities into control characters after the
+// markdown was sanitised, so its output must be filtered.
+func TestGlamourOutputHasNoInjectedSequences(t *testing.T) {
+	md := "# T\n\nA &#27;_Gpayload&#27;\\ B &#7; C &#27;P1q&#27;\\ D &#27;[8mhidden &#27;]8;;http://x&#7;l\n\n`&#27;_Gcode&#27;\\ &#7;`\n"
+	out := render(t, md, "README.md", true, nil)
+	for _, bad := range []string{"\x1b_", "\x1bP", "\x1b]", "\a", "\x1b[8m"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("output has %q: %q", bad, out)
+		}
+	}
+	if !strings.Contains(out, "\x1b[") {
+		t.Errorf("glamour's styles were lost: %q", out)
+	}
+}

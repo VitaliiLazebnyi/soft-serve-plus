@@ -98,3 +98,88 @@ func escapeLen(s string) int {
 		return 0
 	}
 }
+
+// KeepStyles returns s, the output of a renderer, with every escape sequence
+// and control character removed except newline, tab and the SGR sequences
+// that only set colours and text attributes.
+//
+// Sanitize cannot protect that output: glamour decodes HTML numeric entities
+// such as &#27; into real ESC and BEL characters after the input was
+// sanitised, so a document can make it write any sequence. Hyperlinks (OSC 8)
+// are dropped with the rest; the link text stays. An SGR sequence that
+// conceals text (parameter 8) is dropped as well, as it could hide what the
+// rest of the line says.
+func KeepStyles(s string) string {
+	s = strings.ToValidUTF8(s, "�")
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = keepLineStyles(line)
+	}
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && r != '\x1b' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.Join(lines, "\n"))
+}
+
+// keepLineStyles drops the escape sequences in line other than the SGR
+// sequences that are safe. It leaves the ESC of a kept sequence in place for
+// KeepStyles, which removes every other ESC left in the line.
+func keepLineStyles(line string) string {
+	if !strings.ContainsRune(line, '\x1b') {
+		return line
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	for i := 0; i < len(line); {
+		if line[i] != '\x1b' {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		n := escapeLen(line[i:])
+		if n == 0 {
+			i++ // drop the lone ESC, keep what follows
+			continue
+		}
+		if safeSGR(line[i : i+n]) {
+			b.WriteString(line[i : i+n])
+		}
+		i += n
+	}
+	return b.String()
+}
+
+// safeSGR reports whether seq is an SGR sequence (ESC [ parameters m) whose
+// parameters are digits, ';' and ':' only and do not conceal text.
+func safeSGR(seq string) bool {
+	if len(seq) < 3 || seq[1] != '[' || seq[len(seq)-1] != 'm' {
+		return false
+	}
+	params := seq[2 : len(seq)-1]
+	for i := 0; i < len(params); i++ {
+		if c := params[i]; (c < '0' || c > '9') && c != ';' && c != ':' {
+			return false
+		}
+	}
+	// Walk the parameters; the colour parameters 38 and 48 take arguments
+	// that may be 8 without meaning conceal.
+	fields := strings.FieldsFunc(params, func(r rune) bool { return r == ';' || r == ':' })
+	for i := 0; i < len(fields); i++ {
+		switch strings.TrimLeft(fields[i], "0") {
+		case "8":
+			return false
+		case "38", "48", "58":
+			if i+1 < len(fields) {
+				switch strings.TrimLeft(fields[i+1], "0") {
+				case "5":
+					i += 2
+				case "2":
+					i += 4
+				}
+			}
+		}
+	}
+	return true
+}

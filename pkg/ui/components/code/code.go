@@ -563,5 +563,7 @@ func glamourize(st gansi.StyleConfig, w int, md string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return mdt, nil
+	// The markdown was sanitised, but glamour decodes numeric entities like
+	// &#27; into control characters, so its output is filtered again.
+	return termtext.KeepStyles(mdt), nil
 }
