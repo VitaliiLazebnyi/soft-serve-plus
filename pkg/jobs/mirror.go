@@ -231,14 +231,19 @@ func NewMirrorPull(cfg *config.Config, be *backend.Backend, logger *log.Logger) 
 	if logger == nil {
 		logger = log.Default()
 	}
+	maxSize := cfg.MaxPushSize
 	return &MirrorPull{
 		cfg:          cfg,
 		be:           be,
 		logger:       logger.WithPrefix("jobs.mirror"),
 		timeout:      mirrorSyncTimeout,
 		stallTimeout: mirrorStallTimeout,
-		runGit:       backend.RunRemoteGit,
-		syncLFS:      be.SyncRepoLFSObjects,
+		// A remote can grow without bound, so a fetch is stopped once the
+		// mirror outgrows what a push may have.
+		runGit: func(ctx context.Context, dir string, env []string, args ...string) error {
+			return backend.RunRemoteGitLimited(ctx, dir, env, dir, maxSize, args...)
+		},
+		syncLFS: be.SyncRepoLFSObjects,
 
 		recordSync:    be.RecordMirrorSync,
 		recordTimeout: mirrorRecordTimeout,

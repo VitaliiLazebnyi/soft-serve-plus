@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1621,5 +1622,41 @@ func TestReadScannedRefsRejectsUpperCaseID(t *testing.T) {
 	}
 	if tips, _ := readScannedRefs(file); tips != nil {
 		t.Errorf("readScannedRefs() tips = %v, want nil for an upper-case ID", tips)
+	}
+}
+
+// TestStoreRepoMissingLFSObjectsOverMaxObjectSize verifies that an object
+// the pointer declares larger than lfs.max_object_size is never requested
+// from the remote, as an upload of it would be refused, while the others
+// are stored.
+func TestStoreRepoMissingLFSObjectsOverMaxObjectSize(t *testing.T) {
+	t.Parallel()
+	big := []byte("an lfs object over the limit")
+	bigPointer, err := lfs.GeneratePointer(bytes.NewReader(big))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lt := newLFSTestWith(t, 2, func(work string, _ []lfs.Pointer) {
+		if err := os.WriteFile(filepath.Join(work, "big.bin"), []byte(bigPointer.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	lt.client.objects[bigPointer.Oid] = big
+	lt.be.cfg.LFS.MaxObjectSize = int64(len("lfs object 0"))
+
+	err = lt.store()
+	if !errors.Is(err, ErrLFSObjectsUnavailable) {
+		t.Fatalf("store = %v, want ErrLFSObjectsUnavailable", err)
+	}
+	if slices.Contains(lt.client.requested, bigPointer.Oid) {
+		t.Error("the oversized object was requested from the remote")
+	}
+	if _, err := os.Stat(lt.path(bigPointer)); err == nil {
+		t.Error("the oversized object was stored")
+	}
+	for _, p := range lt.pointers {
+		if _, err := os.Stat(lt.path(p)); err != nil {
+			t.Errorf("object %s: %v", p.Oid, err)
+		}
 	}
 }

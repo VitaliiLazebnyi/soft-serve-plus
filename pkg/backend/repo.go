@@ -658,6 +658,7 @@ func (d *Backend) importUserRepository(ctx context.Context, name string, user pr
 		logRemote: redactRemote(remote),
 		env:       RemoteGitEnv(d.cfg, v.ForClone()),
 		opts:      opts,
+		maxSize:   d.cfg.MaxPushSize,
 		limited:   limited,
 	}
 
@@ -745,6 +746,9 @@ type importSpec struct {
 	lfsEndpoint string
 	lfs         LFSClient
 	opts        proto.RepositoryOptions
+	// maxSize stops the clone once the repository outgrows it, in bytes; 0
+	// means no limit.
+	maxSize int64
 	// limited says whether max_repos_per_user applies (see repoLimited).
 	limited bool
 }
