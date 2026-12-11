@@ -43,10 +43,10 @@ jobs:
       - name: Test
         run: go test ./...
       # third_party/git-module is its own module, so go test ./... skips it.
-      # Its object ID tests cover the SHA-256 support of the fork; the rest
-      # of its suite needs network access and the runner's git identity.
-      - name: Test the git-module fork's object IDs
-        run: go test -C third_party/git-module -run "^(TestSHA1_Equal|TestNewID|TestNewIDFromString)$" .
+      # Its tests build temporary repositories in both object formats and
+      # need no network access.
+      - name: Test the git-module fork
+        run: go test -C third_party/git-module .
       # cmd/soft/serve and pkg/webhook have files behind the webhooktest
       # build tag, which only the testscript harness builds soft with: the
       # test stop endpoint and its tests, and the webhook test dialer. One
