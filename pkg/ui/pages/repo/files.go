@@ -276,6 +276,13 @@ func (f *Files) FullHelp() [][]key.Binding {
 	return append(b, actionKeys)
 }
 
+// stop cancels the loads in flight. The repository page calls it when the
+// user leaves the repository.
+func (f *Files) stop() {
+	f.listLoad.Stop()
+	f.fileLoad.Stop()
+}
+
 // Init implements common.Model.
 func (f *Files) Init() tea.Cmd {
 	f.path = ""

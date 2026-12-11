@@ -942,3 +942,62 @@ func TestUISizesPagesOnlyOnLayoutChange(t *testing.T) {
 		t.Error("a key press did not size the pages")
 	}
 }
+
+// blockingRepo is a repository whose Open reports its context, then waits
+// until the context is cancelled.
+type blockingRepo struct {
+	proto.Repository
+	opened chan context.Context
+}
+
+func (r blockingRepo) ID() int64           { return 1 }
+func (r blockingRepo) Name() string        { return "repo" }
+func (r blockingRepo) ProjectName() string { return "" }
+func (r blockingRepo) Description() string { return "" }
+func (r blockingRepo) IsPrivate() bool     { return false }
+func (r blockingRepo) Open(ctx context.Context) (*git.Repository, error) {
+	r.opened <- ctx
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// Going back to the selection page cancels what the repository page was
+// still loading.
+func TestUIBackCancelsRepoLoads(t *testing.T) {
+	t.Parallel()
+	ui, _ := newTestUI(t, repoPage)
+	c := ui.common
+	ui.pages[repoPage] = repo.New(c, repo.NewReadme(c), repo.NewFiles(c))
+	ui.pages[repoPage].SetSize(80, 24)
+	br := blockingRepo{opened: make(chan context.Context, 8)}
+	cmd := ui.pages[repoPage].Update(repo.OpenedMsg(br))
+	var run func(cmd tea.Cmd)
+	run = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		go func() {
+			if b, ok := cmd().(tea.BatchMsg); ok {
+				for _, c := range b {
+					run(c)
+				}
+			}
+		}()
+	}
+	run(cmd)
+	var ctx context.Context
+	select {
+	case ctx = <-br.opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the load never started")
+	}
+	ui.Update(escKey)
+	if ui.activePage != selectionPage {
+		t.Fatal("esc did not show the selection page")
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("leaving the repository page did not cancel its loads")
+	}
+}

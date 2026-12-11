@@ -283,7 +283,7 @@ func (ui *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case ui.activePage == repoPage &&
 			ui.pages[ui.activePage].(*repo.Repo).Path() == "" &&
 			key.Matches(msg, ui.common.KeyMap.Back):
-			ui.activePage = selectionPage
+			ui.leaveRepo()
 			// Always show the footer on selection page.
 			ui.showFooter = true
 		}
@@ -410,6 +410,15 @@ func (ui *Model) View() tea.View {
 	return v
 }
 
+// leaveRepo shows the selection page and cancels what the repository page
+// still loads.
+func (ui *Model) leaveRepo() {
+	if r, ok := ui.pages[repoPage].(*repo.Repo); ok {
+		r.Leave()
+	}
+	ui.activePage = selectionPage
+}
+
 // openRepoCmd starts opening repository rn. It must be called from Init or
 // Update: it takes the next repoGen there, and the command reads only what
 // does not change, never the UI.
@@ -485,7 +494,7 @@ func (ui *Model) applyRepoCheck(m repoCheckMsg) tea.Msg {
 	// Loads still running for the old repository must not be applied.
 	ui.repoGen++
 	ui.openName, ui.openID = "", 0
-	ui.activePage = selectionPage
+	ui.leaveRepo()
 	return common.ErrorMsg{Err: common.ErrMissingRepo}
 }
 

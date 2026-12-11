@@ -168,6 +168,13 @@ func (s *Stash) Loading() (string, bool) {
 
 func (s *Stash) id() paneID { return paneStash }
 
+// stop cancels the loads in flight. The repository page calls it when the
+// user leaves the repository.
+func (s *Stash) stop() {
+	s.listLoad.Stop()
+	s.patchLoad.Stop()
+}
+
 // Init initializes the model.
 func (s *Stash) Init() tea.Cmd {
 	s.state = stashStateLoading
