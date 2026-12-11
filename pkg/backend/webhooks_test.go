@@ -2338,6 +2338,11 @@ func (s *cancelAfterCommitStore) GetWebhooksByRepoIDWhereEvent(ctx context.Conte
 	return s.Store.GetWebhooksByRepoIDWhereEvent(ctx, h, repoID, events)
 }
 
+func (s *cancelAfterCommitStore) GetWebhookSubscriptionsByRepoIDWhereEvent(ctx context.Context, h db.Handler, repoID int64, events []int) ([]models.WebhookSubscription, error) {
+	s.fire()
+	return s.Store.GetWebhookSubscriptionsByRepoIDWhereEvent(ctx, h, repoID, events)
+}
+
 // A change's webhook event is sent even when the caller's context ends right
 // after the change commits, such as an SSH client that disconnects as soon
 // as the command has run.
