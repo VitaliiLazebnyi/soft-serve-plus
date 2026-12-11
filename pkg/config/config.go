@@ -555,8 +555,22 @@ func (c *Config) readFile(path string) error {
 
 	// An empty or comment-only file has no YAML document and decodes to
 	// io.EOF. Treat it like an empty document and keep the defaults.
-	if err := yaml.NewDecoder(bytes.NewReader(data)).Decode(c); err != nil && !errors.Is(err, io.EOF) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(c); err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("decode config: %w", err)
+	}
+
+	// Only the first document is decoded, so a setting after a "---" would
+	// be silently ignored, a hardening setting included. Refuse the file
+	// instead. A trailing separator with nothing after it is harmless and
+	// is allowed.
+	var extra any
+	switch err := dec.Decode(&extra); {
+	case errors.Is(err, io.EOF):
+	case err != nil:
+		return fmt.Errorf("decode config: %w", err)
+	case extra != nil:
+		return errors.New("decode config: the file holds more than one YAML document; move every setting into the first one and remove the \"---\" separator")
 	}
 
 	// Unknown keys are reported, not rejected, so a config written for
