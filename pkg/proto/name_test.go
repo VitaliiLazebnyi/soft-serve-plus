@@ -134,13 +134,15 @@ func TestValidateNewUsername(t *testing.T) {
 	for _, name := range []string{
 		"admin",
 		"user-1",
-		"андрей",    // Cyrillic only
-		"ελένη",     // Greek only
-		"山田太郎",      // Han
-		"やまだ-taro",  // Hiragana and Latin
-		"김철수",       // Hangul
-		"mañana",    // Latin with a diacritic
-		"testuser1", // digits are of no script
+		"андрей",     // Cyrillic only
+		"ελένη",      // Greek only
+		"山田太郎",       // Han
+		"やまだ-taro",   // Hiragana and Latin
+		"김철수",        // Hangul
+		"mañana",     // Latin with a diacritic
+		"testuser1",  // digits are of no script
+		"adm\u0131n", // dotless i, Latin Extended-A
+		"vi\u1ec7t",  // precomposed Vietnamese, Latin Extended Additional
 	} {
 		if err := ValidateNewUsername(name); err != nil {
 			t.Errorf("ValidateNewUsername(%q) = %v, want nil", name, err)
@@ -154,6 +156,10 @@ func TestValidateNewUsername(t *testing.T) {
 		"\u0430\u5c71", // Cyrillic and Han
 		"1abc",         // not a letter first
 		"\u0663abc",    // an Arabic-Indic digit first
+		"\u0251dmin",   // IPA alpha, a look-alike of a
+		"\uff41dmin",   // fullwidth a, not NFKC
+		"\u00aadmin",   // feminine ordinal indicator, NFKC folds it to a
+		"\u1d00dmin",   // small capital A, phonetic extensions
 	} {
 		if err := ValidateNewUsername(name); err == nil {
 			t.Errorf("ValidateNewUsername(%q) = nil, want an error", name)
