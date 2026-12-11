@@ -12,6 +12,10 @@ the root go.mod. It differs from upstream in SHA-256 repository support:
 - Diff parsing reads file modes as 31-bit octal values, which every git
   mode fits, so converting one to `EntryMode`, an int, cannot overflow even
   where int is 32 bits.
+- `RevParse` runs `git rev-parse --verify --end-of-options` with the
+  revision, so a revision that starts with `-` is never read as an option to
+  git and an unknown one fails with `ErrRevisionNotExist`. Upstream passes
+  the revision bare, so `--git-dir` would print git's answer for that option.
 
 Upstream's tests are left out but for sha1_test.go: they need upstream's
 test repository and network access. Doc comments use a placeholder,
