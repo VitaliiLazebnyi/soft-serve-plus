@@ -266,13 +266,14 @@ func (d *Backend) storeMissingLFSObjects(ctx context.Context, repo proto.Reposit
 		datastore: d.store,
 		client:    lfsClient,
 		// Objects are stored on the local file system only.
-		strg:     storage.NewLocal(lfsRoot),
-		logger:   d.logger.WithPrefix("lfs"),
-		recorded: make(map[string]int64),
-		verified: make(map[string]bool),
-		queued:   make(map[lfsPointerKey]bool),
-		batched:  make(map[string]bool),
-		known:    make(map[string]models.LFSObject),
+		strg:          storage.NewLocal(lfsRoot),
+		logger:        d.logger.WithPrefix("lfs"),
+		maxObjectSize: d.cfg.LFS.MaxObjectSize,
+		recorded:      make(map[string]int64),
+		verified:      make(map[string]bool),
+		queued:        make(map[lfsPointerKey]bool),
+		batched:       make(map[string]bool),
+		known:         make(map[string]models.LFSObject),
 	}
 	return s.run(pointerChan, errChan)
 }
@@ -298,6 +299,10 @@ type lfsSync struct {
 	client    LFSClient
 	strg      storage.Storage
 	logger    *log.Logger
+
+	// maxObjectSize is the largest object that is downloaded, in bytes;
+	// 0 means no limit.
+	maxObjectSize int64
 
 	// known holds the records found by the last lookup, by oid, zero for an
 	// oid without one. An entry is dropped when its record is written, so
@@ -538,9 +543,23 @@ func (s *lfsSync) flush() error {
 // download downloads and stores the objects of pointers, one batch.
 func (s *lfsSync) download(pointers []lfs.Pointer) error {
 	pending := make(map[string]lfs.Pointer, len(pointers))
+	wanted := make([]lfs.Pointer, 0, len(pointers))
 	for _, p := range pointers {
+		// The pointer comes from the remote's history and declares the
+		// size of the object, which StoreObject then holds the download
+		// to. Like an upload, an object over the limit is refused, so a
+		// remote can't fill the disk with one.
+		if max := s.maxObjectSize; max > 0 && p.Size > max {
+			s.objectFailed(p, fmt.Errorf("object of %d bytes is over lfs.max_object_size (%d)", p.Size, max))
+			continue
+		}
 		pending[p.Oid] = p
+		wanted = append(wanted, p)
 	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	pointers = wanted
 
 	if err := s.client.Download(s.ctx, pointers, func(got lfs.Pointer, content io.ReadCloser, objectError error) error {
 		if content != nil {

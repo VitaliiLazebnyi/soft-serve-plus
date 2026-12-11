@@ -5,6 +5,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -65,5 +66,39 @@ func TestRunMirrorGitTerminatesOnCancel(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Errorf("git was not sent SIGTERM: %v", err)
+	}
+}
+
+// fakeGrowingGit stands in for a fetch of a remote that never ends: it
+// writes a megabyte into the repository every 50 ms.
+const fakeGrowingGit = `#!/bin/sh
+while true; do
+	head -c 1048576 /dev/zero >> pack
+	sleep 0.05
+done
+`
+
+// A mirror fetch is stopped once the repository outgrows max_push_size,
+// rather than running until the sync times out.
+func TestMirrorFetchStopsAtMaxSize(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(fakeGrowingGit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, cfg, be := newMirrorJobContext(t)
+	cfg.MaxPushSize = 3 << 20
+	m := newTestMirrorPull(t, cfg, be, io.Discard)
+
+	done := make(chan error, 1)
+	go func() { done <- m.runGit(t.Context(), t.TempDir(), nil, "fetch") }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, backend.ErrRemoteTooLarge) {
+			t.Fatalf("runGit = %v, want ErrRemoteTooLarge", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the fetch was not stopped by the size limit")
 	}
 }

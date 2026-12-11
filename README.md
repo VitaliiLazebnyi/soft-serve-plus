@@ -502,7 +502,9 @@ lfs:
   # Enable Git LFS over SSH (the git-lfs-transfer protocol).
   ssh_enabled: false
   # The largest LFS object, in bytes, that an upload may have, over HTTP and
-  # SSH; a larger one is refused. 0 means no limit. The default is 5 GiB.
+  # SSH; a larger one is refused. Objects a repository import (--lfs) or a
+  # mirror sync would download are held to it too: one whose pointer declares
+  # more is skipped and logged. 0 means no limit. The default is 5 GiB.
   max_object_size: 5368709120
 
 # Cron job configuration
@@ -570,7 +572,9 @@ webhook:
 
 # Maximum size, in bytes, of a push, over HTTP and SSH. It is passed to git
 # as receive.maxInputSize, and a gzip-compressed HTTP push is bounded by it
-# after decompression. A larger push is refused. 0 means no limit. The
+# after decompression. A larger push is refused. It also caps the size of a
+# repository that "repo import" clones and that a pull mirror fetches into:
+# git is stopped once the repository is larger on disk. 0 means no limit. The
 # default is 5 GiB.
 max_push_size: 5368709120
 
@@ -622,7 +626,7 @@ merged with the file's keys instead. Here are some examples:
 - `SOFT_SERVE_GIT_MAX_CONNECTIONS`, `SOFT_SERVE_GIT_MAX_CONNECTIONS_PER_IP`: How many git daemon connections are open at once, in total (default `32`, at least 1) and from one client address (default `8`, one IPv4 address or one IPv6 /64); more are refused with "too many connections". `0` means no per-address limit. Loopback clients (127.0.0.0/8, `::1`) have no per-address limit. Behind a TCP proxy that connects from a non-loopback address, such as another host or another container, every client has the proxy's address and all share 8: set the per-address limit to `0` there and limit clients at the proxy. The per-address limit stops one address from taking every connection; four addresses together still can, at the defaults
 - `SOFT_SERVE_SSH_MAX_TIMEOUT`, `SOFT_SERVE_GIT_MAX_TIMEOUT`: Seconds an SSH or git daemon connection may last in all (default `21600`, 6 hours). `0` means no limit
 - `SOFT_SERVE_HTTP_MAX_TIMEOUT`, `SOFT_SERVE_HTTP_IDLE_TIMEOUT`: Seconds an HTTP request may take in all (default `21600`, 6 hours) or go without reading the request body or writing the response (default `60`). `0` means no limit
-- `SOFT_SERVE_LFS_MAX_OBJECT_SIZE`: The largest LFS object, in bytes, that an upload may have, over HTTP and SSH (default `5368709120`, 5 GiB). An upload batch marks a larger object with a 413 error and an upload of one is refused with 413; over SSH the command fails. `0` means no limit. An older `config.yaml` has no `lfs.max_object_size` key, so the default applies after an upgrade
+- `SOFT_SERVE_LFS_MAX_OBJECT_SIZE`: The largest LFS object, in bytes, that an upload may have, over HTTP and SSH (default `5368709120`, 5 GiB). An upload batch marks a larger object with a 413 error and an upload of one is refused with 413; over SSH the command fails. An LFS object that a `repo import --lfs` or a mirror sync would download is skipped, with a warning, when its pointer declares more. `0` means no limit. An older `config.yaml` has no `lfs.max_object_size` key, so the default applies after an upgrade
 - `SOFT_SERVE_HTTP_MAX_CONNECTIONS`, `SOFT_SERVE_HTTP_MAX_CONNECTIONS_PER_IP`: How many git or LFS requests over HTTP are served at once, in total (default `64`) and from one client address (default `16`); more get 503. `0` means no limit. Loopback clients (127.0.0.0/8, `::1`) have no per-address limit, so a reverse proxy on the same host is bound only by the total. Behind a reverse proxy that connects from a non-loopback address, such as another host or another container, every client has the proxy's address and all share 16: set the per-address limit to `0` there and limit clients at the proxy. The per-address limit stops one address from taking every slot; four addresses together still can, at the defaults
 - Upgrading: `config.yaml` is written only on first start, so a server upgraded from a version whose `max_timeout` default was `0` keeps `max_timeout: 0` for SSH, the git daemon and HTTP; the server logs a warning at startup for each enabled server whose `max_timeout` is `0`. An older `config.yaml` has no `http.max_connections_per_ip` or `git.max_connections_per_ip` key, so the defaults of `16` and `8` apply after the upgrade; set them to `0` behind a proxy that connects from a non-loopback address
 - Upgrading: the git services over SSH (clones, fetches, archives and pushes) are capped by `ssh.max_git_processes` (default `64`) and `ssh.max_git_processes_per_ip` (default `16`, per IPv4 address or IPv6 /64), and one that sends and receives nothing for `ssh.git_idle_timeout` seconds (default `300`; SSH keepalives do not count) is ended. A quarter of each cap is kept for accounts and admins; sessions without a registered key may use the rest. Sessions from loopback only count towards the total. The short `repo` commands (info, tree, blob, commit, branch, tag) and git LFS over SSH are not counted: they are bounded by the sessions per connection and the connection limits. Many clients behind one NAT, CI egress or non-loopback proxy address share the per-address cap and are refused with "too many git operations running" when they exceed it: raise `ssh.max_git_processes_per_ip`, or set it to `0`. An older `config.yaml` has none of these keys, so the defaults apply after the upgrade. `SOFT_SERVE_SSH_GIT_IDLE_TIMEOUT` sets the timeout from the environment.
@@ -630,7 +634,7 @@ merged with the file's keys instead. Here are some examples:
 - `SOFT_SERVE_ALLOW_KEYLESS`: Overrides the `allow-keyless` setting (see [Authentication](#authentication))
 - `SOFT_SERVE_ADMIN_ONLY_CREATE`: Only server admins may create repositories. Owners and admin-access collaborators can no longer rename repositories, and anonymous access to names that do not exist yet is capped at read-only. Defaults to `false`. Access to existing repositories is not affected.
 - `SOFT_SERVE_MAX_REPOS_PER_USER`: Maximum number of repositories each user may create. Server admins are exempt, and repositories created without an account count together as one user. Defaults to `0` (no limit).
-- `SOFT_SERVE_MAX_PUSH_SIZE`: The largest push, in bytes, that may be sent over HTTP or SSH (default `5368709120`, 5 GiB). A larger push is refused; a gzip-compressed HTTP push is bounded after decompression. `0` means no limit. An older `config.yaml` has no `max_push_size` key, so the default applies after an upgrade.
+- `SOFT_SERVE_MAX_PUSH_SIZE`: The largest push, in bytes, that may be sent over HTTP or SSH (default `5368709120`, 5 GiB). A larger push is refused; a gzip-compressed HTTP push is bounded after decompression. It also stops a `repo import` clone, and a mirror sync's fetch, once the repository is larger than this on disk (a mirror already over it fails to sync until the limit is raised). `0` means no limit. An older `config.yaml` has no `max_push_size` key, so the default applies after an upgrade.
 - `SOFT_SERVE_FSCK_OBJECTS`: Check every object of a push (`receive.fsckObjects`) and refuse a push with a malformed one. Defaults to `false`, since repositories with a long history often hold objects that fail the checks and could not be pushed.
 - `SOFT_SERVE_DEFAULT_PRIVATE`: Make repositories created without an explicit visibility (push-to-create, `repo create` and `repo import` without `--private`, `default_repo`) private. Defaults to `false`. When set, anonymous push-to-create is refused, and anonymous `repo create` and `repo import` need `--private=false`, since an anonymous user could not access the private repository.
 - `SOFT_SERVE_DEFAULT_OBJECT_FORMAT`: Hash algorithm of repositories created empty (push-to-create, `repo create` without `--object-format`, `default_repo`): `sha1` or `sha256`. Defaults to `sha1`. See [SHA-256 Repositories](#sha-256-repositories).

@@ -20,5 +20,7 @@ func cloneImport(ctx context.Context, imp importSpec) error {
 		args = append(args, "--mirror")
 	}
 	args = append(args, "--end-of-options", imp.remote, imp.path)
-	return RunRemoteGit(ctx, "", imp.env, args...)
+	// A remote can be as large as it likes, so the clone is held to the
+	// size a push may have.
+	return RunRemoteGitLimited(ctx, "", imp.env, imp.path, imp.maxSize, args...)
 }
