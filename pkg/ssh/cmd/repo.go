@@ -81,9 +81,9 @@ func (cmds *Commands) RepoCommand() *cobra.Command {
 
 				// project name and description are optional, handle trailing
 				// whitespace to avoid breaking tests.
-				cmd.Println(strings.TrimSpace(fmt.Sprint("Project Name: ", termtext.Sanitize(rr.ProjectName()))))
+				cmd.Println(strings.TrimSpace(fmt.Sprint("Project Name: ", termtext.Line(rr.ProjectName()))))
 				cmd.Println("Repository:", rr.Name())
-				cmd.Println(strings.TrimSpace(fmt.Sprint("Description: ", termtext.Sanitize(rr.Description()))))
+				cmd.Println(strings.TrimSpace(fmt.Sprint("Description: ", termtext.Line(rr.Description()))))
 				cmd.Println("Private:", rr.IsPrivate())
 				cmd.Println("Hidden:", rr.IsHidden())
 				cmd.Println("Mirror:", rr.IsMirror())
@@ -102,7 +102,7 @@ func (cmds *Commands) RepoCommand() *cobra.Command {
 						cmd.Println("Last Sync:", st.SyncedAt.UTC().Format(time.RFC3339))
 					}
 					if st.Error != "" && level >= access.ReadWriteAccess {
-						cmd.Println("Last Sync Error:", strings.ReplaceAll(termtext.Sanitize(st.Error), "\n", " "))
+						cmd.Println("Last Sync Error:", termtext.Line(st.Error))
 					}
 				}
 				if owner != nil {
