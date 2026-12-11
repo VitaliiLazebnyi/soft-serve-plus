@@ -94,3 +94,27 @@ func (r *Repository) DeleteTag(tag string) error {
 func (r *Repository) LatestCommitTime() (time.Time, error) {
 	return r.gm.LatestCommitTime(git.LatestCommitTimeOptions{CommandOptions: git.CommandOptions{Context: r.ctx}})
 }
+
+// PeelsToCommit reports whether rev names an object that is a commit or
+// an annotated tag that ends at one. It returns an error when rev names
+// no object at all, so a missing object is not taken for a non-commit.
+func (r *Repository) PeelsToCommit(rev string) (bool, error) {
+	opt := git.CommandOptions{Context: r.ctx}
+	typ, err := r.gm.CatFileType(rev, git.CatFileTypeOptions{CommandOptions: opt})
+	if err != nil {
+		return false, err
+	}
+	switch typ {
+	case git.ObjectCommit:
+		return true, nil
+	case git.ObjectTag:
+		if _, err := r.gm.RevParse(rev+"^{commit}", git.RevParseOptions{CommandOptions: opt}); err != nil {
+			if errors.Is(err, git.ErrRevisionNotExist) {
+				return false, nil
+			}
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
+}

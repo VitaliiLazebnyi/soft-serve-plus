@@ -106,6 +106,16 @@ func (s *Sender) NewPushEvent(ctx context.Context, user proto.User, repo proto.R
 		return payload, nil
 	}
 
+	// A tag may point at a tree or a blob, and a ref outside refs/heads and
+	// refs/tags may hold anything. Such a tip has no commits to list, and git
+	// log would fail on it, which would drop the event.
+	if ok, err := r.PeelsToCommit(after); err != nil {
+		return PushEvent{}, err
+	} else if !ok {
+		payload.Commits = []Commit{}
+		return payload, nil
+	}
+
 	rev := after
 	var args []string
 	if git.IsZeroHash(before) {

@@ -85,3 +85,13 @@ func TestNewBranchTagEventOwnerLookupFails(t *testing.T) {
 		t.Fatal("not true: err != nil")
 	}
 }
+
+func TestNewBranchTagEventRejectsOtherRefs(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+
+	_, err := e.s.NewBranchTagEvent(e.ctx, e.sender(), e.senderRepo(""), "refs/notes/commits", zeroHash, "1111111111111111111111111111111111111111")
+	if err == nil {
+		t.Fatal("not true: err != nil")
+	}
+}
