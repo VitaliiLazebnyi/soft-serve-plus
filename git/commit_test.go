@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -239,5 +240,33 @@ func TestIsParseErrorMatchesSentinel(t *testing.T) {
 	}
 	if isParseError(errors.New("length must be 40 or 64")) {
 		t.Error("isParseError matched the text of a length error without its sentinel")
+	}
+}
+
+// Commit must not expose git-module's Commit methods: they run git outside
+// the repository's context, limits and recovery.
+func TestCommitDoesNotExposeGitModuleMethods(t *testing.T) {
+	typ := reflect.TypeOf(&Commit{})
+	if typ == reflect.TypeOf(&git.Commit{}) {
+		t.Fatal("Commit is git-module's Commit")
+	}
+	allowed := map[string]bool{"Summary": true, "ParentsCount": true, "ParentID": true}
+	for i := 0; i < typ.NumMethod(); i++ {
+		if name := typ.Method(i).Name; !allowed[name] {
+			t.Errorf("Commit has method %s", name)
+		}
+	}
+}
+
+func TestCommitParents(t *testing.T) {
+	root := &Commit{Message: "root\nbody"}
+	if got := root.Summary(); got != "root" {
+		t.Errorf("Summary = %q", got)
+	}
+	if root.ParentsCount() != 0 {
+		t.Errorf("ParentsCount = %d", root.ParentsCount())
+	}
+	if _, err := root.ParentID(0); !errors.Is(err, git.ErrParentNotExist) {
+		t.Errorf("ParentID(0) = %v, want ErrParentNotExist", err)
 	}
 }

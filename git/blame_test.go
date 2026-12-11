@@ -57,7 +57,7 @@ func TestBlameFileMatchesGitModule(t *testing.T) {
 	for i := 1; ; i++ {
 		g, w := got.Line(i), want.Line(i)
 		if g == nil || w == nil {
-			if g != w {
+			if (g == nil) != (w == nil) {
 				t.Fatalf("line %d: got %v, git-module %v", i, g, w)
 			}
 			if i != 6 {
