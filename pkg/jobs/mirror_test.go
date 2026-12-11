@@ -1482,3 +1482,31 @@ func newTestMirror(t *testing.T, ctx context.Context, be *backend.Backend, cfg *
 	}
 	runGit(t, filepath.Join(cfg.DataPath, "repos", name+".git"), "config", "remote.origin.url", "ssh://upstream.example/"+name)
 }
+
+// TestValidateMirrorRemotesIgnoresAccountConfig verifies the URL checked is
+// the one the fetch uses: the fetch runs without the server account's git
+// configuration, so a url.*.insteadOf rule in it must not rewrite what is
+// validated. Here the rule would turn a public remote into a private one,
+// which an account-config-aware validation would refuse.
+func TestValidateMirrorRemotesIgnoresAccountConfig(t *testing.T) {
+	home := t.TempDir()
+	global := filepath.Join(home, ".gitconfig")
+	cfg := "[url \"http://127.0.0.1/\"]\n\tinsteadOf = http://1.1.1.1/\n"
+	if err := os.WriteFile(global, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	r := newRepoWithRemotes(t, map[string]string{"origin": "http://1.1.1.1/x.git"})
+	remotes, err := validateMirrorRemotes(t.Context(), r, ssrf.GitRemotePolicy{})
+	if err != nil {
+		t.Fatalf("validateMirrorRemotes() = %v, want the url as written in the repository", err)
+	}
+	if len(remotes.validated) != 1 {
+		t.Fatalf("validated = %d remotes, want 1", len(remotes.validated))
+	}
+}

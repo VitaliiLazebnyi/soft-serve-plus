@@ -56,7 +56,16 @@ type mirrorRemotes struct {
 // it is fetched by name, so a repository with any remote group is refused,
 // and so is one with more than one remote (see errMultipleRemotes).
 func validateMirrorRemotes(ctx context.Context, r *git.Repository, policy ssrf.GitRemotePolicy) (mirrorRemotes, error) {
-	keys, err := git.NewCommand(ctx, "config", "--list", "--name-only").RunInDir(r.Path)
+	// The same isolation as the fetch's (see backend.IsolatedGitEnv): the
+	// URLs checked here must be the ones the fetch uses, so the account's
+	// own url.*.insteadOf must not rewrite them for one and not the other.
+	isolated, cleanup, err := backend.IsolatedGitEnv()
+	if err != nil {
+		return mirrorRemotes{}, err
+	}
+	defer cleanup()
+
+	keys, err := git.NewCommand(ctx, "config", "--list", "--name-only").AddEnvs(isolated...).RunInDir(r.Path)
 	if err != nil {
 		return mirrorRemotes{}, fmt.Errorf("reading config: %w", err)
 	}
@@ -66,7 +75,7 @@ func validateMirrorRemotes(ctx context.Context, r *git.Repository, policy ssrf.G
 		}
 	}
 
-	out, err := git.NewCommand(ctx, "remote").RunInDir(r.Path)
+	out, err := git.NewCommand(ctx, "remote").AddEnvs(isolated...).RunInDir(r.Path)
 	if err != nil {
 		return mirrorRemotes{}, fmt.Errorf("listing remotes: %w", err)
 	}
@@ -81,7 +90,7 @@ func validateMirrorRemotes(ctx context.Context, r *git.Repository, policy ssrf.G
 		// A remote without a url is printed as its own name, which git
 		// would fetch from as a local path. That fails validation, as it
 		// should.
-		out, err := git.NewCommand(ctx, "remote", "get-url", "--all", "--", name).RunInDir(r.Path)
+		out, err := git.NewCommand(ctx, "remote", "get-url", "--all", "--", name).AddEnvs(isolated...).RunInDir(r.Path)
 		if err != nil {
 			return mirrorRemotes{}, fmt.Errorf("remote %q: reading url: %w", name, err)
 		}
