@@ -105,6 +105,14 @@ func GitEnv(remotes ...ValidatedGitRemote) []string {
 		// The server's own Go clients (webhooks, LFS) never use a proxy
 		// either.
 		{Key: "http.proxy", Value: ""},
+		// A remote can advertise a bundle or a packfile URI, which git then
+		// fetches itself on clone and fetch, with no validation and no pin.
+		// transfer.bundleURI turns off the bundle lookup, and an empty
+		// fetch.uriProtocols allows no protocol for packfile URIs, so
+		// neither can reach a host that validation never saw. These win over
+		// any gitconfig the operator set.
+		{Key: "transfer.bundleURI", Value: "false"},
+		{Key: "fetch.uriProtocols", Value: ""},
 	}
 	for _, r := range remotes {
 		entries = append(entries, r.Config...)
