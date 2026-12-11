@@ -1555,12 +1555,17 @@ ssh -p 23231 localhost repo blob soft-serve-plus cmd/soft/main.go -c -l
 
 ```
 
-Binary files are not printed unless you add `--raw`. Plain output (without
-`-c` or `-l`) is the file byte for byte, with no newline added, so it can be
-piped. If the SSH session has a terminal (`ssh -t`), the output is instead
-stripped of escape sequences and control characters, and ends with a newline;
-use `--raw` or omit `-t` to get the exact bytes. `repo commit --patch` is
-treated the same way.
+Binary files are not printed unless you add `--raw`. Output is stripped of
+escape sequences and control characters and ends with a newline, whether or
+not the SSH session has a terminal: the server cannot tell whether the
+client's stdout is one (`ssh host repo blob ...` allocates no terminal, yet
+prints on yours). Add `--raw` to get the exact bytes, with no newline added and
+no size limit. `repo commit --patch` is treated the same way: add `--raw` for
+a patch to pipe into `git apply`.
+
+Upgrading: a script that pipes `repo blob` or `repo commit --patch` output
+into a file or `git apply` must now pass `--raw`; without it the output is
+sanitised and a file's escape sequences and control characters are lost.
 
 ### Repository webhooks
 

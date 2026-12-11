@@ -96,19 +96,15 @@ func (cmds *Commands) blobCommand() *cobra.Command {
 				return fmt.Errorf("binary file: use --raw to print")
 			}
 
-			c := string(bts)
-			// Plain output is the file byte for byte, as git prints it,
-			// for piping, unless the session has a terminal: there the
-			// escape sequences and control characters a file can carry
-			// would reach it, so they are stripped. Highlighted or
-			// numbered output is for reading, so it is always stripped.
-			pty := hasPty(ctx)
+			// Output is stripped of the escape sequences and control
+			// characters a file can carry, whether or not the session has
+			// a terminal: the server cannot tell if the client's stdout is
+			// one, and `ssh host repo blob` has no pty yet still prints on
+			// the user's screen. Only --raw prints the exact bytes.
+			c := termtext.Sanitize(string(bts))
 			// Read only for the output that uses them: every session builds
 			// the command tree, whichever command it runs.
 			noColor, _ := strconv.ParseBool(os.Getenv("SOFT_SERVE_NO_COLOR"))
-			if (color && !noColor) || linenumber || pty {
-				c = termtext.Sanitize(c)
-			}
 			if color && !noColor {
 				c, err = syntax.FormatHighlight(fp, c, cmds.blobBudget)
 				if err != nil {
@@ -120,17 +116,13 @@ func (cmds *Commands) blobCommand() *cobra.Command {
 				c, _ = syntax.FormatLineNumber(styles.DefaultStyles(), c, color && !noColor)
 			}
 
-			// A newline is added to formatted output and to a terminal's,
-			// not to a file piped as it is.
-			if pty || (color && !noColor) || linenumber {
-				c += "\n"
-			}
+			c += "\n"
 			_, err = fmt.Fprint(cmd.OutOrStdout(), c)
 			return err
 		}),
 	}
 
-	cmd.Flags().BoolVarP(&raw, "raw", "r", false, "Print the raw contents, unformatted and without a size limit")
+	cmd.Flags().BoolVarP(&raw, "raw", "r", false, "Print the exact bytes, unsanitised and without a size limit (for piping)")
 	cmd.Flags().BoolVarP(&linenumber, "linenumber", "l", false, "Print line numbers")
 	cmd.Flags().BoolVarP(&color, "color", "c", false, "Colorize output")
 
