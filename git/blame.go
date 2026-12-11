@@ -24,8 +24,9 @@ func (b *Blame) Line(i int) *Commit {
 // It runs git blame itself rather than calling git-module's BlameFile, which
 // puts the command options only on `git blame` and then reads the commit of
 // every blamed line without a context. Here a cancelled context also stops
-// the per-commit reads, so a client that disconnects while a large file is
-// being blamed does not leave them running.
+// the commit reads, so a client that disconnects while a large file is
+// being blamed does not leave them running. The commits are read with one
+// git process for the whole blame, not two for each commit.
 //
 // Each line is read as a full commit ID, so what changes the start of a
 // line is set off whatever the user or system configuration says:
@@ -51,10 +52,12 @@ func (r *Repository) BlameFile(rev, file string) (*Blame, error) {
 		return nil, err
 	}
 
-	lines := bytes.Split(stdout, []byte{'\n'})
-	blame := &Blame{lines: make([]*Commit, 0, len(lines))}
-	seen := make(map[string]*Commit)
-	for _, line := range lines {
+	// Collect the line IDs, then read the distinct commits with one git
+	// process.
+	var lineIDs []string
+	var distinct []string
+	index := make(map[string]int)
+	for _, line := range bytes.Split(stdout, []byte{'\n'}) {
 		// The line starts with the commit ID, 40 or 64 digits, then a space.
 		sp := bytes.IndexByte(line, ' ')
 		if sp < 40 {
@@ -65,18 +68,24 @@ func (r *Repository) BlameFile(rev, file string) (*Blame, error) {
 		if id[0] == '^' {
 			id = id[1:]
 		}
-		if err := r.ctx.Err(); err != nil {
+		if _, ok := index[string(id)]; !ok {
+			index[string(id)] = len(distinct)
+			distinct = append(distinct, string(id))
+		}
+		lineIDs = append(lineIDs, string(id))
+	}
+	commits, errs, err := r.catFileCommits(distinct)
+	if err != nil {
+		return nil, err
+	}
+	for _, err := range errs {
+		if err != nil {
 			return nil, err
 		}
-		c, ok := seen[string(id)]
-		if !ok {
-			c, err = r.CatFileCommit(string(id))
-			if err != nil {
-				return nil, err
-			}
-			seen[string(id)] = c
-		}
-		blame.lines = append(blame.lines, c)
+	}
+	blame := &Blame{lines: make([]*Commit, 0, len(lineIDs))}
+	for _, id := range lineIDs {
+		blame.lines = append(blame.lines, commits[index[id]])
 	}
 	return blame, nil
 }
