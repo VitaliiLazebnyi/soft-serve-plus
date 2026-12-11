@@ -1160,7 +1160,7 @@ func (failingWebhookStore) GetWebhooksByRepoID(context.Context, db.Handler, int6
 	return nil, errors.New("store unavailable")
 }
 
-func TestWebhookListReportsStoreFailure(t *testing.T) {
+func TestWebhookListHidesStoreFailure(t *testing.T) {
 	t.Parallel()
 	ctx, be := newAuthTestContext(t)
 	ownerCtx := whRepo(t, ctx, be)
@@ -1174,8 +1174,10 @@ func TestWebhookListReportsStoreFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("not true: err != nil")
 	}
-	if !strings.Contains(err.Error(), "store unavailable") {
-		t.Fatal("not true: strings.Contains(err.Error(), \"store unavailable\")")
+	// The failure is the server's: the client gets the fixed fault, and the
+	// cause stays in the log.
+	if !errors.Is(err, proto.ErrServerFault) || strings.Contains(err.Error(), "store unavailable") {
+		t.Fatalf("err = %v, want proto.ErrServerFault without the store's message", err)
 	}
 	if got := stdout; got != "" {
 		t.Fatalf("stdout = %v, want %v", got, "")

@@ -18,7 +18,7 @@ func (cmds *Commands) SetUsernameCommand() *cobra.Command {
 				return err
 			}
 
-			return be.SetOwnUsername(ctx, user, args[0])
+			return cmds.clientError(ctx, "set username", be.SetOwnUsername(ctx, user, args[0]))
 		},
 	}
 

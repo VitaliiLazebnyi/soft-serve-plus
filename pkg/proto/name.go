@@ -35,10 +35,28 @@ func SanitizeRepo(repo string) string {
 	return ""
 }
 
+// ErrInvalidUsername is matched, with errors.Is, by the error of a username
+// that ValidateUsername or ValidateNewUsername refuses. Its message says
+// why, and is safe to show a client.
+var ErrInvalidUsername = errors.New("invalid username")
+
+// usernameError is a reason a username is refused.
+type usernameError string
+
+func (e usernameError) Error() string { return string(e) }
+
+func (e usernameError) Is(target error) bool { return target == ErrInvalidUsername }
+
+// invalidUsername returns the reason, formatted, as an error that matches
+// ErrInvalidUsername.
+func invalidUsername(format string, args ...any) error {
+	return usernameError(fmt.Sprintf(format, args...))
+}
+
 // ValidateUsername returns an error if any of the given usernames are invalid.
 func ValidateUsername(username string) error {
 	if username == "" {
-		return fmt.Errorf("username cannot be empty")
+		return invalidUsername("username cannot be empty")
 	}
 
 	// Lookups accept a name whose first byte, read as Latin-1, is a letter,
@@ -46,12 +64,12 @@ func ValidateUsername(username string) error {
 	// and a name whose first character is a letter, as ValidateNewUsername
 	// requires.
 	if first, _ := utf8.DecodeRuneInString(username); !unicode.IsLetter(first) && !unicode.IsLetter(rune(username[0])) {
-		return fmt.Errorf("username must start with a letter")
+		return invalidUsername("username must start with a letter")
 	}
 
 	for _, r := range username {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' {
-			return fmt.Errorf("username can only contain letters, numbers, and hyphens")
+			return invalidUsername("username can only contain letters, numbers, and hyphens")
 		}
 	}
 
@@ -73,17 +91,17 @@ func ValidateNewUsername(username string) error {
 		return err
 	}
 	if first, _ := utf8.DecodeRuneInString(username); !unicode.IsLetter(first) {
-		return fmt.Errorf("username must start with a letter")
+		return invalidUsername("username must start with a letter")
 	}
 	if mixedScripts(username) {
-		return fmt.Errorf("username cannot mix letters from different scripts")
+		return invalidUsername("username cannot mix letters from different scripts")
 	}
 	if !norm.NFKC.IsNormalString(username) {
-		return fmt.Errorf("username must be in its NFKC normalised form")
+		return invalidUsername("username must be in its NFKC normalised form")
 	}
 	for _, r := range username {
 		if unicode.Is(unicode.Latin, r) && !allowedLatin(r) {
-			return fmt.Errorf("username cannot contain the letter %q, which looks like another letter", r)
+			return invalidUsername("username cannot contain the letter %q, which looks like another letter", r)
 		}
 	}
 	return nil

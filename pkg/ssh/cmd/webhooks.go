@@ -56,7 +56,7 @@ func (cmds *Commands) webhookListCommand() *cobra.Command {
 
 			webhooks, err := be.ListWebhooks(ctx, repo)
 			if err != nil {
-				return err
+				return cmds.clientError(ctx, "list webhooks", err)
 			}
 
 			tbl := table.New().Headers("ID", "URL", "Events", "Active", "Created At", "Updated At")
@@ -107,7 +107,7 @@ func (cmds *Commands) webhookCreateCommand() *cobra.Command {
 			}
 
 			url := termtext.Sanitize(args[1])
-			return be.CreateWebhook(ctx, repo, backend.WebhookInput{URL: strings.TrimSpace(url), ContentType: ct, Secret: secret, Events: evs, Active: active})
+			return cmds.clientError(ctx, "create webhook", be.CreateWebhook(ctx, repo, backend.WebhookInput{URL: strings.TrimSpace(url), ContentType: ct, Secret: secret, Events: evs, Active: active}))
 		}),
 	}
 
@@ -161,7 +161,7 @@ func (cmds *Commands) webhookDeleteCommand() *cobra.Command {
 				return fmt.Errorf("invalid webhook ID: %w", err)
 			}
 
-			return be.DeleteWebhook(ctx, repo, id)
+			return cmds.clientError(ctx, "delete webhook", be.DeleteWebhook(ctx, repo, id))
 		}),
 	}
 
@@ -189,7 +189,7 @@ func (cmds *Commands) webhookUpdateCommand() *cobra.Command {
 
 			wh, err := be.Webhook(ctx, repo, id)
 			if err != nil {
-				return err
+				return cmds.clientError(ctx, "get webhook", err)
 			}
 
 			// A flag given on the command line replaces the stored value, even
@@ -234,7 +234,7 @@ func (cmds *Commands) webhookUpdateCommand() *cobra.Command {
 				}
 			}
 
-			return be.UpdateWebhook(ctx, repo, id, backend.WebhookInput{URL: newURL, ContentType: newContentType, Secret: newSecret, Events: newEvents, Active: newActive})
+			return cmds.clientError(ctx, "update webhook", be.UpdateWebhook(ctx, repo, id, backend.WebhookInput{URL: newURL, ContentType: newContentType, Secret: newSecret, Events: newEvents, Active: newActive}))
 		}),
 	}
 
@@ -279,7 +279,7 @@ func (cmds *Commands) webhookDeliveriesListCommand() *cobra.Command {
 
 			dels, err := be.ListWebhookDeliveries(ctx, repo, id)
 			if err != nil {
-				return err
+				return cmds.clientError(ctx, "list webhook deliveries", err)
 			}
 
 			tbl := table.New().Headers("Status", "ID", "Event", "Created At")
@@ -322,7 +322,7 @@ func (cmds *Commands) webhookDeliveriesRedeliverCommand() *cobra.Command {
 				return fmt.Errorf("invalid delivery ID: %w", err)
 			}
 
-			return be.RedeliverWebhookDelivery(ctx, repo, id, delID)
+			return cmds.clientError(ctx, "redeliver webhook delivery", be.RedeliverWebhookDelivery(ctx, repo, id, delID))
 		}),
 	}
 
@@ -350,7 +350,7 @@ func (cmds *Commands) webhookDeliveriesGetCommand() *cobra.Command {
 
 			del, err := be.WebhookDelivery(ctx, repo, id, delID)
 			if err != nil {
-				return err
+				return cmds.clientError(ctx, "get webhook delivery", err)
 			}
 
 			// The response headers and body come from the receiver, and the
