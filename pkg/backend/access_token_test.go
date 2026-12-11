@@ -65,8 +65,8 @@ func TestDeleteAccessTokenOtherUser(t *testing.T) {
 }
 
 // TestCreateAccessTokenCap verifies that a user cannot have more than
-// MaxAccessTokensPerUser unexpired tokens, that expired tokens are not
-// counted, and that the cap is per user.
+// MaxAccessTokensPerUser unexpired tokens, that creating a token deletes the
+// user's expired ones so they cannot pile up, and that the cap is per user.
 func TestCreateAccessTokenCap(t *testing.T) {
 	t.Parallel()
 	be, _ := newTestBackend(t)
@@ -81,11 +81,17 @@ func TestCreateAccessTokenCap(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Expired tokens do not count towards the cap.
-	for range 5 {
+	// Expired tokens are pruned by the next create, so a loop of them
+	// leaves no rows behind and never fills the cap.
+	for range proto.MaxAccessTokensPerUser + 5 {
 		if _, err := be.CreateAccessToken(ctx, user, "old", time.Now().Add(-time.Hour)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if tokens, err := be.ListAccessTokens(ctx, user); err != nil {
+		t.Fatal(err)
+	} else if len(tokens) > 1 {
+		t.Fatalf("len(tokens) = %d after creating expired tokens, want them pruned", len(tokens))
 	}
 	for i := range proto.MaxAccessTokensPerUser {
 		if _, err := be.CreateAccessToken(ctx, user, "t", time.Time{}); err != nil {
@@ -104,7 +110,7 @@ func TestCreateAccessTokenCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := len(tokens), proto.MaxAccessTokensPerUser+5; got != want {
+	if got, want := len(tokens), proto.MaxAccessTokensPerUser; got != want {
 		t.Fatalf("len(tokens) = %d, want %d: the refused create must roll back", got, want)
 	}
 

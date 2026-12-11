@@ -61,14 +61,20 @@ func (*Store) GetAccessTokenByToken(ctx context.Context, h db.Handler, token str
 // key-share lock the token insert takes on the user. SQLite needs no lock
 // here: a write transaction holds the database's write lock until it ends.
 //
-// Expired tokens are not counted, since they can no longer be used.
+// The user's expired tokens are deleted first and the count covers every
+// row left. Skipping expired rows in the count would let a loop of
+// already-expired creates grow the table, and "token list" load it, without
+// bound; they can no longer be used, so nothing is lost by dropping them.
 func (*Store) LockAndCountAccessTokens(ctx context.Context, h db.Handler, userID int64, now time.Time) (int, error) {
 	if h.DriverName() == "postgres" {
 		if _, err := h.ExecContext(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE;`, userID); err != nil {
 			return 0, err
 		}
 	}
+	if _, err := h.ExecContext(ctx, h.Rebind(`DELETE FROM access_tokens WHERE user_id = ? AND expires_at IS NOT NULL AND expires_at <= ?;`), userID, now.UTC()); err != nil {
+		return 0, err
+	}
 	var n int
-	err := h.GetContext(ctx, &n, h.Rebind(`SELECT COUNT(*) FROM access_tokens WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?);`), userID, now.UTC())
+	err := h.GetContext(ctx, &n, h.Rebind(`SELECT COUNT(*) FROM access_tokens WHERE user_id = ?;`), userID)
 	return n, err
 }
