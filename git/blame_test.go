@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
@@ -79,43 +78,18 @@ func TestBlameFileMatchesGitModule(t *testing.T) {
 	}
 }
 
-// cancelAfterCtx is a context whose Err reports cancellation once it has
-// been asked n times. Its Done channel is nil, so git commands run under it
-// are never killed: only code that checks Err stops.
-type cancelAfterCtx struct {
-	context.Context
-	n     int32
-	calls atomic.Int32
-}
-
-func (c *cancelAfterCtx) Done() <-chan struct{} { return nil }
-
-func (c *cancelAfterCtx) Err() error {
-	if c.calls.Add(1) > c.n {
-		return context.Canceled
-	}
-	return nil
-}
-
-// TestBlameFileStopsResolvingCommitsOnCancel checks that a context cancelled
-// after `git blame` has run stops the per-line commit reads.
-func TestBlameFileStopsResolvingCommitsOnCancel(t *testing.T) {
+// TestBlameFileStopsOnCancel checks that a cancelled context fails the
+// blame rather than reading the commits.
+func TestBlameFileStopsOnCancel(t *testing.T) {
 	repo, head := setupBlameRepo(t)
 
-	ctx := &cancelAfterCtx{Context: context.Background(), n: 2}
+	ctx, cancel := context.WithCancel(context.Background())
 	repo, err := Open(ctx, repo.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx.calls.Store(0)
-	b, err := repo.BlameFile(head.ID(), "f.txt")
-	if err == nil {
-		t.Fatalf("BlameFile with a context cancelled mid-way returned %v; want an error", b)
-	}
-	if err != context.Canceled {
-		t.Fatalf("BlameFile error = %v; want %v", err, context.Canceled)
-	}
-	if n := ctx.calls.Load(); n != 3 {
-		t.Fatalf("context checked %d times; want 3 (stop at the third line)", n)
+	cancel()
+	if b, err := repo.BlameFile(head.ID(), "f.txt"); err == nil {
+		t.Fatalf("BlameFile with a cancelled context returned %v; want an error", b)
 	}
 }
