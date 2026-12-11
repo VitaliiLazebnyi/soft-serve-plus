@@ -1287,6 +1287,10 @@ func (c *Config) check() error {
 		return err
 	}
 
+	if err := c.checkByteSizes(); err != nil {
+		return err
+	}
+
 	if c.Git.Enabled && c.Git.MaxConnections < 1 {
 		return fmt.Errorf("git.max_connections: %d must be at least 1", c.Git.MaxConnections)
 	}
@@ -1364,6 +1368,30 @@ func (c *Config) checkTimeouts() error {
 	} {
 		if v.value > maxTimeoutSeconds {
 			return fmt.Errorf("%s: %d is more than the largest timeout the server can hold, %d seconds", v.name, v.value, maxTimeoutSeconds)
+		}
+	}
+	return nil
+}
+
+// maxByteSize is the largest byte size a size setting may hold: 1 PiB. The
+// server adds a few MiB of framing to a push's limit, and a limit near the
+// top of int64 wraps negative on that addition, which fails every gzip push.
+// No real limit is this large, so a larger value is refused rather than
+// clamped, and the operator can see which setting to change.
+const maxByteSize = int64(1) << 50
+
+// checkByteSizes rejects a byte size so large that arithmetic on it, such as
+// the push body allowance, would wrap around.
+func (c *Config) checkByteSizes() error {
+	for _, v := range []struct {
+		name  string
+		value int64
+	}{
+		{"lfs.max_object_size", c.LFS.MaxObjectSize},
+		{"max_push_size", c.MaxPushSize},
+	} {
+		if v.value > maxByteSize {
+			return fmt.Errorf("%s: %d is more than the largest size the server accepts, %d bytes (1 PiB); use a smaller limit", v.name, v.value, maxByteSize)
 		}
 	}
 	return nil
