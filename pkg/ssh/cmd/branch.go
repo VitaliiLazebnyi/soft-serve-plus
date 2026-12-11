@@ -203,7 +203,12 @@ func (cmds *Commands) branchDeleteCommand() *cobra.Command {
 				return err
 			}
 
-			if err := r.DeleteBranch(branch); err != nil {
+			// Only the ref the hooks approved is deleted, not one a
+			// concurrent push moved in the meantime.
+			if err := r.DeleteRef(git.RefsHeads+branch, branchID); err != nil {
+				if errors.Is(err, git.ErrRefChanged) {
+					return fmt.Errorf("branch %q changed while it was being deleted, nothing was deleted: try again", branch)
+				}
 				return cmds.gitFailed(ctx, "delete branch", rr.Name(), err)
 			}
 
@@ -214,6 +219,7 @@ func (cmds *Commands) branchDeleteCommand() *cobra.Command {
 			if err := cmds.be.SendBranchTagEvent(ctx, proto.UserFromContext(ctx), rr, git.RefsHeads+branch, branchID, git.ZeroIDOf(branchID)); err != nil {
 				cmds.logger.Error("branch deleted but webhook event skipped", "err", err, "repo", rr.Name())
 			}
+			cmds.runPostDeleteHooks(ctx, rr, git.RefsHeads+branch, branchID)
 			return nil
 		}),
 	}

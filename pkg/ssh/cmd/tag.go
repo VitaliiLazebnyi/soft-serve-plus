@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/internal/termtext"
 	"github.com/charmbracelet/soft-serve/pkg/access"
@@ -105,7 +108,12 @@ func (cmds *Commands) tagDeleteCommand() *cobra.Command {
 				return err
 			}
 
-			if err := r.DeleteTag(tag); err != nil {
+			// Only the ref the hooks approved is deleted, not one a
+			// concurrent push moved in the meantime.
+			if err := r.DeleteRef(git.RefsTags+tag, tagID); err != nil {
+				if errors.Is(err, git.ErrRefChanged) {
+					return fmt.Errorf("tag %q changed while it was being deleted, nothing was deleted: try again", tag)
+				}
 				return cmds.gitFailed(ctx, "delete tag", rr.Name(), err)
 			}
 
@@ -116,6 +124,7 @@ func (cmds *Commands) tagDeleteCommand() *cobra.Command {
 			if err := cmds.be.SendBranchTagEvent(ctx, proto.UserFromContext(ctx), rr, git.RefsTags+tag, tagID, git.ZeroIDOf(tagID)); err != nil {
 				cmds.logger.Error("tag deleted but webhook event skipped", "err", err, "repo", rr.Name())
 			}
+			cmds.runPostDeleteHooks(ctx, rr, git.RefsTags+tag, tagID)
 			return nil
 		}),
 	}

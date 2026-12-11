@@ -1262,9 +1262,11 @@ func TestBranchAndTagEventsUseBackgroundDeliveries(t *testing.T) {
 	}
 
 	// The queue is closed now, as during shutdown: the change still happens,
-	// but its event is skipped.
+	// and its event is not sent but recorded as undelivered, which the
+	// recorder does in the background, so the test waits for it.
 	run("branch", "delete", "hooks", "main")
-	if got, want := events(), ([]string{"branch_tag_delete", "branch_tag_delete", "repository"}); !reflect.DeepEqual(got, want) {
+	be.WaitForDeliveries(context.Background())
+	if got, want := events(), ([]string{"branch_tag_delete", "branch_tag_delete", "branch_tag_delete", "repository"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("events() = %v, want %v", got, want)
 	}
 }

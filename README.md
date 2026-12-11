@@ -1792,8 +1792,16 @@ with `--sync-hooks`); they keep working meanwhile.
 `soft repo branch delete` and `soft repo tag delete` run the repository's
 `pre-receive` and `update` hooks, and so the hooks in `hooks/update.d/` and the
 global `update` and `pre-receive` hooks, for the deleted ref, as a push that
-deletes it would. A hook that exits non-zero refuses the delete and its output
-is shown to the client. They run no `post-receive` or `post-update` hook.
+deletes it would, with the environment of a push's hooks. A hook that exits
+non-zero refuses the delete and its output is shown to the client. The ref is
+deleted only if it still holds the ID the hooks were given: when a push moved
+it meanwhile, the command fails with an error and deletes nothing. After a
+successful delete they run the `post-receive` and `post-update` hooks, whose
+exit status and output, as for a push, change nothing (a failure is logged).
+Unlike for a push, `SOFT_SERVE_PUSH_REFS` is not set for them, because the
+command sends the webhook event itself and a push's would send it twice. A
+hook that exits but leaves a background process holding its output does not
+hold the command up beyond a few seconds.
 
 Hooks run only for a push and those two commands, over SSH or HTTP. Besides what git sets (such as
 `GIT_DIR` and `GIT_PUSH_OPTION_*`), they get:
