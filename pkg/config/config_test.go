@@ -1566,6 +1566,7 @@ func roundTripConfig(t *testing.T) *Config {
 		AllowKeyless:        &allowKeyless,
 		AdminOnlyCreate:     true,
 		MaxReposPerUser:     20,
+		FsckObjects:         true,
 		DefaultPrivate:      true,
 		DefaultObjectFormat: ObjectFormatSHA256,
 		DefaultRepo:         "home",
@@ -2887,5 +2888,19 @@ func TestMaxPushSize(t *testing.T) {
 	cfg.MaxPushSize = -1
 	if err := cfg.checkNotNegative(); err == nil {
 		t.Fatal("a negative max_push_size was accepted")
+	}
+}
+
+func TestFsckObjects(t *testing.T) {
+	if cfg := DefaultConfig(); cfg.FsckObjects {
+		t.Fatal("fsck_objects is on by default")
+	}
+	t.Setenv("SOFT_SERVE_FSCK_OBJECTS", "true")
+	cfg := DefaultConfig()
+	if err := parseEnv(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.FsckObjects {
+		t.Fatal("SOFT_SERVE_FSCK_OBJECTS=true did not enable fsck_objects")
 	}
 }
