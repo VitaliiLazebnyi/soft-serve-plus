@@ -244,6 +244,8 @@ type gitRequest struct {
 	// protocol is the session's GIT_PROTOCOL, or "".
 	protocol string
 	scmd     gitserve.ServiceCommand
+	// idle is set by limitIdle.
+	idle *idleWatch
 }
 
 // hookEnv returns the environment receive-pack and its hooks run with, refs
@@ -372,11 +374,12 @@ func (cmds *Commands) runUploadPack(cmd *cobra.Command, args []string, service g
 		return err
 	}
 
-	release, err := cmds.gitProcs.acquire(r.ctx)
+	release, err := cmds.gitProcs.acquire(r.ctx, r.anonymous)
 	if err != nil {
 		return err
 	}
 	defer release()
+	defer r.limitIdle(time.Duration(cmds.cfg.SSH.GitIdleTimeout) * time.Second)()
 
 	counter, seconds := uploadPackCounter, uploadPackSeconds
 	if service == gitserve.UploadArchiveService {
@@ -388,7 +391,7 @@ func (cmds *Commands) runUploadPack(cmd *cobra.Command, args []string, service g
 	}()
 
 	if err := service.Handler(r.ctx, r.scmd); err != nil {
-		return gitServiceError(r.ctx, r.logger, service, r.name, err)
+		return r.serviceError(service, err)
 	}
 	return nil
 }
@@ -405,11 +408,12 @@ func (cmds *Commands) runReceivePack(cmd *cobra.Command, args []string) error {
 	be := r.be
 
 	// Refuse before anything is created or marked as running.
-	release, err := cmds.gitProcs.acquire(r.ctx)
+	release, err := cmds.gitProcs.acquire(r.ctx, r.anonymous)
 	if err != nil {
 		return err
 	}
 	defer release()
+	defer r.limitIdle(time.Duration(cmds.cfg.SSH.GitIdleTimeout) * time.Second)()
 
 	// endPush ends the push that BeginPush marked as running, at the
 	// latest when the command returns.
@@ -489,7 +493,7 @@ func (cmds *Commands) runReceivePack(cmd *cobra.Command, args []string) error {
 			endPush = func() {}
 			removePushCreated(context.WithoutCancel(r.ctx), r, created)
 		}
-		return gitServiceError(r.ctx, r.logger, gitserve.ReceivePackService, r.name, err)
+		return r.serviceError(gitserve.ReceivePackService, err)
 	}
 
 	if cmds.afterReceivePack != nil {
@@ -653,7 +657,7 @@ func (cmds *Commands) runLFS(cmd *cobra.Command, args []string, service gitserve
 	}()
 
 	if err := run(); err != nil {
-		return gitServiceError(r.ctx, r.logger, service, r.name, err)
+		return r.serviceError(service, err)
 	}
 	return nil
 }

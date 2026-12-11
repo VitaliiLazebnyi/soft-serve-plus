@@ -89,8 +89,21 @@ ssh:
   # processes the connection limits alone do not. A service over a limit is
   # refused with a message and the client may retry. A value of 0 means no
   # limit.
+  # A quarter of each limit is kept for accounts and server admins: sessions
+  # that need no registered key, such as a clone of a public repository, may
+  # fill the rest and no more. Sessions from loopback only count towards the
+  # total, so a proxy on the same host does not share one address's limit;
+  # clients behind a proxy or NAT on another address do, so raise
+  # max_git_processes_per_ip for them, or set it to 0.
   max_git_processes: 64
   max_git_processes_per_ip: 16
+
+  # The number of seconds a git service over SSH may go without the client
+  # sending, or the service writing, a byte before it is ended and gives its
+  # place under max_git_processes back. SSH keepalives do not count, so a
+  # client cannot hold a place by opening a service and sending nothing. A
+  # value of 0 means no timeout.
+  git_idle_timeout: 300
 
   # The signature algorithms the SSH server accepts for client public key
   # authentication. When empty, the server accepts every algorithm
