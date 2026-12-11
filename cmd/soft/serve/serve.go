@@ -260,12 +260,15 @@ func abortOnSignal(sigs <-chan os.Signal, logger *log.Logger) (context.Context, 
 }
 
 // warnIgnoredSettings warns about each setting cfg's file or environment
-// sets that the server ignores: a config file key no setting is read from,
-// such as a misspelt one, and a removed setting, with what the server does
+// sets that the server ignores: a config file key or SOFT_SERVE_* variable
+// no setting is read from, such as a misspelt one, and a removed setting, with what the server does
 // instead.
 func warnIgnoredSettings(logger *log.Logger, cfg *config.Config) {
 	for _, k := range cfg.UnknownKeys() {
 		logger.Warn("ignoring unknown config key", "key", k.Key, "line", k.Line, "file", cfg.FilePath())
+	}
+	for _, name := range cfg.UnknownEnv() {
+		logger.Warn("ignoring unknown environment variable", "variable", name)
 	}
 	for _, r := range cfg.RemovedSettings() {
 		msg := "ignoring removed setting; unset the variable"

@@ -413,6 +413,9 @@ type Config struct {
 	// and removed the removed settings the file or the environment sets.
 	unknownKeys []UnknownKey
 	removed     []RemovedSetting
+
+	// unknownEnv records the SOFT_SERVE_* variables no setting reads.
+	unknownEnv []string
 }
 
 // UnknownKey is a key in the config file that no setting is read from,
@@ -765,7 +768,79 @@ func (c *Config) readEnv() error {
 	// by each file key not already listed.
 	c.InitialAdminKeys = mergeAdminKeys(c.InitialAdminKeys, fileAdminKeys)
 	c.readRemovedEnv()
+	c.unknownEnv = findUnknownEnv(os.Environ())
 	return nil
+}
+
+// otherEnv are the SOFT_SERVE_* variables the program reads or sets
+// besides the settings: the config file's location, what the server sets
+// for hooks (see hooks.Environ), the logging and colour switches Load and
+// the child processes read directly, and what the test builds read.
+var otherEnv = []string{
+	"SOFT_SERVE_CONFIG_LOCATION",
+	"SOFT_SERVE_REPO_NAME",
+	"SOFT_SERVE_REPO_PATH",
+	"SOFT_SERVE_PUBLIC_KEY",
+	"SOFT_SERVE_USERNAME",
+	"SOFT_SERVE_PUSH_REFS",
+	"SOFT_SERVE_HOOK_CONFIG",
+	"SOFT_SERVE_BIN_PATH",
+	"SOFT_SERVE_DEBUG",
+	"SOFT_SERVE_VERBOSE",
+	"SOFT_SERVE_NO_COLOR",
+	"SOFT_SERVE_DISABLE_RACE_CHECKS",
+	"SOFT_SERVE_TESTRUN",
+	"SOFT_SERVE_DB_DRIVER",
+	"SOFT_SERVE_DB_DATA_SOURCE",
+	"SOFT_SERVE_TEST_WEBHOOK_ADDR",
+	"SOFT_SERVE_TEST_WEBHOOK_MAX_DELIVERIES",
+}
+
+// settingEnvNames adds to names the variable of each field of t with an env
+// tag, found as the env parser does: the prefix, then the envPrefix of each
+// struct holding the field.
+func settingEnvNames(t reflect.Type, prefix string, names map[string]struct{}) {
+	for f := range t.Fields() {
+		if name := f.Tag.Get("env"); name != "" {
+			names[prefix+name] = struct{}{}
+		}
+		if f.Type.Kind() == reflect.Struct {
+			settingEnvNames(f.Type, prefix+f.Tag.Get("envPrefix"), names)
+		}
+	}
+}
+
+// findUnknownEnv returns the sorted names of the SOFT_SERVE_* variables in
+// environ, a list of KEY=value entries, that no setting reads, such as a
+// misspelt one. A removed setting's variable is not among them.
+func findUnknownEnv(environ []string) []string {
+	known := make(map[string]struct{})
+	settingEnvNames(reflect.TypeFor[Config](), "SOFT_SERVE_", known)
+	for _, r := range removedSettings {
+		known[r.env] = struct{}{}
+	}
+	for _, n := range otherEnv {
+		known[n] = struct{}{}
+	}
+	var unknown []string
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(name, "SOFT_SERVE_") {
+			continue
+		}
+		if _, ok := known[name]; !ok {
+			unknown = append(unknown, name)
+		}
+	}
+	slices.Sort(unknown)
+	return slices.Compact(unknown)
+}
+
+// UnknownEnv returns the names of the SOFT_SERVE_* environment variables no
+// setting reads, in order. They are ignored. A removed setting's variable
+// is not among them; see RemovedSettings.
+func (c *Config) UnknownEnv() []string {
+	return slices.Clone(c.unknownEnv)
 }
 
 // clearEmptyEnvLists empties each list setting whose variable is set to the
