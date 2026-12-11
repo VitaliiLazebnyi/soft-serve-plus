@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -110,7 +111,7 @@ func RunRemoteGitLimited(ctx context.Context, dir string, env []string, watch st
 	if dir != "" {
 		before = tempPackEntries(dir)
 	}
-	err := runRemoteGit(ctx, dir, env, args...)
+	err := runRemoteGit(ctx, dir, env, nil, args...)
 	if err != nil && dir != "" {
 		removeLeftTempPacks(dir, before, time.Now().Add(-staleTempPackAge))
 	}
@@ -226,7 +227,21 @@ func dirSize(dir string) int64 {
 	return size
 }
 
-func runRemoteGit(ctx context.Context, dir string, env []string, args ...string) error {
+// RunRemoteGitOutput is RunRemoteGit that also returns what git wrote to its
+// standard output. It is for the commands that only read from a remote and
+// print a short answer, such as ls-remote with a pattern; the output is not
+// capped, and a transfer must not go through it.
+func RunRemoteGitOutput(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	var stdout bytes.Buffer
+	if err := runRemoteGit(ctx, dir, env, &stdout, args...); err != nil {
+		return "", err
+	}
+	return stdout.String(), nil
+}
+
+// runRemoteGit runs git as RunRemoteGit does. A non-nil stdout receives git's
+// standard output, and only its standard error is kept for the error.
+func runRemoteGit(ctx context.Context, dir string, env []string, stdout io.Writer, args ...string) error {
 	out := headTailBuffer{limit: remoteGitOutputLimit / 2}
 
 	cmd := exec.CommandContext(ctx, "git", args...)
@@ -252,6 +267,9 @@ func runRemoteGit(ctx context.Context, dir string, env []string, args ...string)
 	// the order git wrote them.
 	w := activityWriter{ctx: ctx, w: &out}
 	cmd.Stdout = w
+	if stdout != nil {
+		cmd.Stdout = stdout
+	}
 	cmd.Stderr = w
 	terminateOnCancel(cmd)
 	cmd.WaitDelay = RemoteGitWaitDelay
