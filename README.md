@@ -542,6 +542,12 @@ webhook:
 # default is 5 GiB.
 max_push_size: 5368709120
 
+# Check every object of a push (git's receive.fsckObjects) and refuse a push
+# with a malformed one, so such objects are not stored and served to cloners.
+# Off by default: repositories with a long history often hold objects that
+# fail the checks, and pushing them would then fail.
+#fsck_objects: false
+
 # Make repositories created without an explicit visibility private:
 # push-to-create over SSH and HTTP, repo create and repo import without
 # --private, and default_repo. "repo create --private=false" still creates a
@@ -592,6 +598,7 @@ merged with the file's keys instead. Here are some examples:
 - `SOFT_SERVE_ADMIN_ONLY_CREATE`: Only server admins may create repositories. Owners and admin-access collaborators can no longer rename repositories, and anonymous access to names that do not exist yet is capped at read-only. Defaults to `false`. Access to existing repositories is not affected.
 - `SOFT_SERVE_MAX_REPOS_PER_USER`: Maximum number of repositories each user may create. Server admins are exempt, and repositories created without an account count together as one user. Defaults to `0` (no limit).
 - `SOFT_SERVE_MAX_PUSH_SIZE`: The largest push, in bytes, that may be sent over HTTP or SSH (default `5368709120`, 5 GiB). A larger push is refused; a gzip-compressed HTTP push is bounded after decompression. `0` means no limit. An older `config.yaml` has no `max_push_size` key, so the default applies after an upgrade.
+- `SOFT_SERVE_FSCK_OBJECTS`: Check every object of a push (`receive.fsckObjects`) and refuse a push with a malformed one. Defaults to `false`, since repositories with a long history often hold objects that fail the checks and could not be pushed.
 - `SOFT_SERVE_DEFAULT_PRIVATE`: Make repositories created without an explicit visibility (push-to-create, `repo create` and `repo import` without `--private`, `default_repo`) private. Defaults to `false`. When set, anonymous push-to-create is refused, and anonymous `repo create` and `repo import` need `--private=false`, since an anonymous user could not access the private repository.
 - `SOFT_SERVE_DEFAULT_OBJECT_FORMAT`: Hash algorithm of repositories created empty (push-to-create, `repo create` without `--object-format`, `default_repo`): `sha1` or `sha256`. Defaults to `sha1`. See [SHA-256 Repositories](#sha-256-repositories).
 - `SOFT_SERVE_DEFAULT_REPO`: Repository name to create on boot if missing

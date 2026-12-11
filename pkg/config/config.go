@@ -351,6 +351,14 @@ type Config struct {
 	// client cannot fill the disk with one push. 0 means no limit.
 	MaxPushSize int64 `env:"MAX_PUSH_SIZE" yaml:"max_push_size"`
 
+	// FsckObjects makes git receive-pack check each pushed object
+	// (receive.fsckObjects) and refuse a push with a malformed one, so such
+	// objects are not stored and served to cloners. It is off by default:
+	// repositories with a long history often hold objects that fail the
+	// checks (a bad timezone, a missing email), and turning it on would
+	// make pushing them to the server fail.
+	FsckObjects bool `env:"FSCK_OBJECTS" yaml:"fsck_objects"`
+
 	// DefaultPrivate makes repositories created without an explicit
 	// visibility private: push-to-create over SSH and HTTP, repo create and
 	// repo import without --private, and default_repo on boot. An explicit
@@ -489,6 +497,7 @@ func (c *Config) Environ() []string {
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_ADMIN_ONLY_CREATE=%t", c.AdminOnlyCreate))
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_MAX_REPOS_PER_USER=%d", c.MaxReposPerUser))
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_MAX_PUSH_SIZE=%d", c.MaxPushSize))
+	envs = append(envs, fmt.Sprintf("SOFT_SERVE_FSCK_OBJECTS=%t", c.FsckObjects))
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_DEFAULT_PRIVATE=%t", c.DefaultPrivate))
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_DEFAULT_OBJECT_FORMAT=%s", c.DefaultObjectFormat))
 

@@ -830,6 +830,7 @@ func (s *server) serviceRPC(w http.ResponseWriter, r *http.Request, gr *gitReque
 		Logger: logger,
 
 		MaxInputSize: cfg.MaxPushSize,
+		FsckObjects:  cfg.FsckObjects,
 	}
 
 	switch service {

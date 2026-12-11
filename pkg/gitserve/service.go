@@ -236,6 +236,9 @@ func gitCommand(ctx context.Context, svc Service, scmd ServiceCommand) *exec.Cmd
 	if svc == ReceivePackService && scmd.MaxInputSize > 0 {
 		cmd.Args = append(cmd.Args, "-c", "receive.maxInputSize="+strconv.FormatInt(scmd.MaxInputSize, 10))
 	}
+	if svc == ReceivePackService && scmd.FsckObjects {
+		cmd.Args = append(cmd.Args, "-c", "receive.fsckObjects=true")
+	}
 	for _, kv := range scmd.Config {
 		cmd.Args = append(cmd.Args, "-c", kv)
 	}
@@ -694,6 +697,11 @@ type ServiceCommand struct {
 	// takes, in bytes. It is passed as receive.maxInputSize, so a push
 	// cannot fill the disk; other services ignore it.
 	MaxInputSize int64
+
+	// FsckObjects passes receive.fsckObjects=true to receive-pack, which
+	// then refuses a push with a malformed object; other services ignore
+	// it.
+	FsckObjects bool
 
 	// JoinStdin makes the handler wait, once git has exited, for the copy
 	// of Stdin to git to end even when Stdin takes no read deadline that
