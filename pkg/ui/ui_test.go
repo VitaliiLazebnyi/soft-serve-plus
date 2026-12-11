@@ -839,3 +839,72 @@ func fixtureAdmin(t testing.TB, be *backend.Backend) proto.User {
 	}
 	return u
 }
+
+// recheck sends a key press to the UI with the last access check due, and
+// runs the check it starts.
+func recheck(t *testing.T, ui *Model) {
+	t.Helper()
+	ui.recheckEvery = time.Nanosecond
+	time.Sleep(time.Millisecond)
+	settleUI(t, ui, downKey)
+}
+
+// A repository made private while its page is open is dropped on the next
+// input once the interval has passed, and the user gets the missing
+// repository message on the selection page.
+func TestUIRecheckDropsRepoMadePrivate(t *testing.T) {
+	t.Parallel()
+	ui := newRepoTestUI(t)
+	settleUI(t, ui, ui.openRepoCmd("a")())
+	if got := shownRepo(t, ui); got != "a" {
+		t.Fatalf("the UI shows %q, want a", got)
+	}
+	if err := ui.common.Backend.SetPrivate(ui.common.Context(), fixtureAdmin(t, ui.common.Backend), "a", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Within the interval the page is trusted.
+	settleUI(t, ui, downKey)
+	if got := shownRepo(t, ui); got != "a" {
+		t.Fatalf("a check ran before the interval passed: the UI shows %q", got)
+	}
+
+	recheck(t, ui)
+	if ui.activePage != selectionPage {
+		t.Fatal("the repository page stayed after the repository became private")
+	}
+	if ui.state != errorState || !errors.Is(ui.error, common.ErrMissingRepo) {
+		t.Fatalf("state %v, error %v; want the missing repository error", ui.state, ui.error)
+	}
+}
+
+// A repository deleted and created again under the same name is another
+// repository: its data must not appear in the old page.
+func TestUIRecheckDropsRecreatedRepo(t *testing.T) {
+	t.Parallel()
+	ui := newRepoTestUI(t)
+	settleUI(t, ui, ui.openRepoCmd("a")())
+	ctx, be := ui.common.Context(), ui.common.Backend
+	if err := be.DeleteRepository(ctx, fixtureAdmin(t, be), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.CreateRepository(ctx, "a", fixtureAdmin(t, be), proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	recheck(t, ui)
+	if ui.activePage != selectionPage || !errors.Is(ui.error, common.ErrMissingRepo) {
+		t.Fatalf("page %v, error %v; want the selection page and the missing repository error", ui.activePage, ui.error)
+	}
+}
+
+// A repository that is still readable and the same stays open.
+func TestUIRecheckKeepsReadableRepo(t *testing.T) {
+	t.Parallel()
+	ui := newRepoTestUI(t)
+	settleUI(t, ui, ui.openRepoCmd("a")())
+	recheck(t, ui)
+	if got := shownRepo(t, ui); got != "a" || ui.state == errorState {
+		t.Fatalf("the UI shows %q in state %v; want a, no error", got, ui.state)
+	}
+}
