@@ -250,6 +250,21 @@ func TestGitEnvDisablesProxy(t *testing.T) {
 	}
 }
 
+// TestGitEnvDisablesBundleURIs covers a remote that advertises a bundle or a
+// packfile URI. git fetches those itself, outside the validated host and the
+// pin, so the environment turns the bundle lookup off and allows no protocol
+// for packfile URIs, whatever the operator's gitconfig says.
+func TestGitEnvDisablesBundleURIs(t *testing.T) {
+	for _, env := range [][]string{GitEnv(), GitEnv(ValidatedGitRemote{Transport: GitTransportHTTP})} {
+		if !hasGitConfig(env, "transfer.bundleURI", "false") {
+			t.Errorf("GitEnv did not disable bundle URIs: %v", env)
+		}
+		if !hasGitConfig(env, "fetch.uriProtocols", "") {
+			t.Errorf("GitEnv did not clear fetch.uriProtocols: %v", env)
+		}
+	}
+}
+
 // TestURLProxyOverride checks the key that clears a proxy set for the
 // remote's own URL: the full URL with the user name, never the password.
 func TestURLProxyOverride(t *testing.T) {
