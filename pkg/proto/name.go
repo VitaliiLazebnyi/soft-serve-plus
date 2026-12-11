@@ -86,8 +86,9 @@ func ValidateUsername(username string) error {
 // name to be in its NFKC form, which refuses fullwidth letters such as "ａdmin",
 // and refuses Latin letters outside the ranges of the everyday Latin
 // alphabets (see allowedLatin), such as the IPA "ɑ" in "ɑdmin", that look
-// like an ASCII letter. Existing accounts are
-// looked up with ValidateUsername, so they stay reachable.
+// like an ASCII letter. It also refuses invisible characters such as the
+// Hangul fillers and zero-width joiners, and digits other than 0 to 9.
+// Existing accounts are looked up with ValidateUsername, so they stay reachable.
 func ValidateNewUsername(username string) error {
 	if err := ValidateUsername(username); err != nil {
 		return err
@@ -102,11 +103,35 @@ func ValidateNewUsername(username string) error {
 		return invalidUsername("username must be in its NFKC normalised form")
 	}
 	for _, r := range username {
-		if unicode.Is(unicode.Latin, r) && !allowedLatin(r) {
+		switch {
+		case ignorable(r):
+			return invalidUsername("username cannot contain the invisible character %U", r)
+		case unicode.IsDigit(r) && r > unicode.MaxASCII:
+			return invalidUsername("username cannot contain the digit %q, which looks like another digit", r)
+		case unicode.Is(unicode.Latin, r) && !allowedLatin(r):
 			return invalidUsername("username cannot contain the letter %q, which looks like another letter", r)
 		}
 	}
 	return nil
+}
+
+// Policy on whole-script look-alikes: a name written entirely in Cyrillic or
+// Greek may be spelled like a Latin one ("аррӏе"), and no per-character rule
+// can tell it from a real word in that language. Refusing them would lock
+// out every Russian, Ukrainian or Greek user, so they are allowed, as in
+// UTS #39's "highly restrictive" profile. What is refused is mixing scripts
+// in one name, which is how a look-alike is placed next to real Latin
+// letters.
+
+// ignorable reports whether r is invisible or renders as blank: a default
+// ignorable code point (which holds the Hangul fillers U+115F, U+1160,
+// U+3164 and U+FFA0, and the variation selectors) or a format character such
+// as a zero-width joiner. The fillers are classed as letters, so
+// ValidateUsername lets them through.
+func ignorable(r rune) bool {
+	return unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) ||
+		unicode.Is(unicode.Variation_Selector, r) ||
+		unicode.Is(unicode.Cf, r)
 }
 
 // allowedLatin reports whether the Latin letter r is one a new username may
@@ -115,7 +140,21 @@ func ValidateNewUsername(username string) error {
 // which holds precomposed accented letters such as Vietnamese. The IPA,
 // phonetic and modifier letters, Latin Extended-C to E and the fullwidth
 // forms are left out, as they hold look-alikes of the ASCII letters.
+//
+// Inside those ranges it still leaves out the letters that are not part of
+// an everyday alphabet and pass for ASCII: the dotless i and j, which read
+// as "i" and "j", kra (U+0138), which reads as "k", and the letters of
+// category Lo, which hold the click letters U+01C0 to U+01C3 that read as
+// "|" and "!". The dotless i is a Turkish letter, so a Turkish name with
+// one must be spelled with the dotted "i" instead.
 func allowedLatin(r rune) bool {
+	switch r {
+	case 0x0131, 0x0237, 0x0138:
+		return false
+	}
+	if unicode.Is(unicode.Lo, r) {
+		return false
+	}
 	return r <= 0x024F || (r >= 0x1E00 && r <= 0x1EFF)
 }
 
