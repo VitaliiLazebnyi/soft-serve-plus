@@ -128,7 +128,7 @@ func TestItemZoneIgnoresSameNamedZone(t *testing.T) {
 		t.Fatalf("clicking a zone named %q selected item %d", "footer", got)
 	}
 
-	x, y = waitZone(t, c, s.zonePrefix+"footer")
+	x, y = waitZone(t, c, s.zonePrefix+"1")
 	s.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	if got := s.list.Index(); got != 1 {
 		t.Fatalf("clicking the footer item left item %d selected", got)
@@ -154,15 +154,15 @@ func newTestSelector(t *testing.T, names ...string) *Selector {
 }
 
 // render draws the selector, as the program would, and waits until the zone
-// of the item want has been recorded at row y.
-func render(t *testing.T, s *Selector, want string, y int) {
+// of the visible item at index want has been recorded at row y.
+func render(t *testing.T, s *Selector, want, y int) {
 	t.Helper()
 	s.common.Zone.Scan(s.View())
 	if !uitest.WaitFor(func() bool {
-		z := s.common.Zone.Get(s.zonePrefix + want)
+		z := s.common.Zone.Get(zoneID(s.zonePrefix, s.list.Paginator.PerPage, want))
 		return !z.IsZero() && z.StartY == y
 	}) {
-		t.Fatalf("zone %q was not drawn at row %d", want, y)
+		t.Fatalf("zone of item %d was not drawn at row %d", want, y)
 	}
 }
 
@@ -216,7 +216,7 @@ func TestClickFilteredItemSelectsIt(t *testing.T) {
 	if row < 1 {
 		t.Fatalf("alpha is on row %d of the filtered list, want a later row", row)
 	}
-	render(t, s, "alpha", row)
+	render(t, s, row, row)
 
 	if got := selected(click(s, row)); got != nil {
 		t.Fatalf("first click opened %q, want it only to select", got.ID())
@@ -225,7 +225,7 @@ func TestClickFilteredItemSelectsIt(t *testing.T) {
 		t.Fatalf("click selected %v, want alpha", got)
 	}
 
-	render(t, s, "alpha", row)
+	render(t, s, row, row)
 	if got := selected(click(s, row)); got == nil || got.ID() != "alpha" {
 		t.Fatalf("second click opened %v, want alpha", got)
 	}
@@ -236,7 +236,7 @@ func TestClickSelectedFilteredItemOpensIt(t *testing.T) {
 	t.Parallel()
 	s := newTestSelector(t, "alpha", "beta", "gamma")
 	s.list.SetFilterText("gam")
-	render(t, s, "gamma", 0)
+	render(t, s, 0, 0)
 
 	if got := selected(click(s, 0)); got == nil || got.ID() != "gamma" {
 		t.Fatalf("click opened %v, want gamma", got)
@@ -317,5 +317,37 @@ func TestNewPane(t *testing.T) {
 	}
 	if !slices.Equal(m.KeyMap.PrevPage.Keys(), c.KeyMap.PrevPage.Keys()) {
 		t.Errorf("prev page keys = %v, want %v", m.KeyMap.PrevPage.Keys(), c.KeyMap.PrevPage.Keys())
+	}
+}
+
+// Zone IDs are slots on the page, not item IDs: the zone manager never
+// forgets an ID, so long item IDs would otherwise accumulate while paging.
+// Clicking a row of a later page still selects the item drawn there.
+func TestZonesAreBoundedAndClickWorksOnLaterPages(t *testing.T) {
+	t.Parallel()
+	names := make([]string, 30)
+	for i := range names {
+		names[i] = fmt.Sprintf("%0200d", i)
+	}
+	s := newTestSelector(t, names...)
+	s.SetSize(40, 5)
+	perPage := s.PerPage()
+	if perPage <= 0 || perPage >= len(names) {
+		t.Fatalf("PerPage = %d, want a value that makes several pages", perPage)
+	}
+
+	s.list.Paginator.Page = 1
+	s.list.Select(perPage + 1)
+	render(t, s, perPage+1, 1)
+
+	for _, n := range names {
+		if z := s.common.Zone.Get(s.zonePrefix + n); !z.IsZero() {
+			t.Fatalf("zone was registered under the item ID %q", n[:10])
+		}
+	}
+
+	click(s, 0)
+	if got := s.SelectedItem(); got == nil || got.ID() != names[perPage] {
+		t.Fatalf("click on the first row of page 2 selected %v, want %q", got, names[perPage])
 	}
 }
