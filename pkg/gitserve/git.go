@@ -8,6 +8,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"charm.land/log/v2"
 	gitm "github.com/aymanbagabas/git-module"
@@ -37,6 +38,22 @@ func EnsureWithin(reposDir string, repo string) error {
 	}
 
 	return nil
+}
+
+// ensureDefaultBranchTimeout bounds EnsureDefaultBranchAfterPush: reading
+// HEAD and listing branches take well under a second, so this only stops a
+// stuck git from holding a finished push's request open.
+const ensureDefaultBranchTimeout = 30 * time.Second
+
+// EnsureDefaultBranchAfterPush is EnsureDefaultBranch for a push that has
+// landed its refs, for both transports. It runs detached from ctx, since the
+// refs are already written and a client that disconnected afterwards must
+// not leave HEAD unset, and bounded by a timeout so a stuck git cannot hold
+// the push open for good.
+func EnsureDefaultBranchAfterPush(ctx context.Context, repoPath string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ensureDefaultBranchTimeout)
+	defer cancel()
+	return EnsureDefaultBranch(ctx, repoPath)
 }
 
 // EnsureDefaultBranch ensures the repo has a default branch.

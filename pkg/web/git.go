@@ -663,6 +663,26 @@ func (s *server) withAccess(route gitRoute, w http.ResponseWriter, r *http.Reque
 		defer func() { done(gr.pushFailed) }()
 	}
 
+	// Hold off the removal of a repository a push created and left without
+	// refs while this push may write some, as an SSH push does. It is taken
+	// after pending.begin and released before pending's done runs (defers
+	// run last-in first), since that removal is refused while the gate is
+	// held.
+	if gr.service == gitserve.ReceivePackService && repo != nil {
+		endPush, perr := be.BeginPush(ctx, repo)
+		switch {
+		case errors.Is(perr, proto.ErrRepoNotFound):
+			// Removed, and perhaps replaced, while this push waited.
+			// Start over, as a request arriving now would.
+			s.withAccess(route, w, r)
+			return
+		case perr != nil:
+			lookupUnavailable(w, r, logger, repoName, perr, lfsJSON)
+			return
+		}
+		defer endPush()
+	}
+
 	gr.repo, gr.level = repo, accessLevel
 	route.handler(s, w, r, gr)
 }
@@ -865,7 +885,10 @@ func (s *server) serviceRPC(w http.ResponseWriter, r *http.Request, gr *gitReque
 	err := s.runService(ctx, service, cmd)
 	if service == gitserve.ReceivePackService {
 		if err == nil {
-			if err := gitserve.EnsureDefaultBranch(ctx, cmd.Dir); err != nil {
+			// Detached from the request, as over SSH: the refs have
+			// landed, so a client that left meanwhile must not leave
+			// HEAD unset.
+			if err := gitserve.EnsureDefaultBranchAfterPush(ctx, cmd.Dir); err != nil {
 				logger.Errorf("failed to ensure default branch: %s", err)
 			}
 		}

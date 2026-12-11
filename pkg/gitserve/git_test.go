@@ -174,3 +174,18 @@ func TestEnsureDefaultBranchValidHeadListsNothing(t *testing.T) {
 		}
 	}
 }
+
+// A push whose client went away after its refs landed still gets its HEAD
+// fixed: EnsureDefaultBranchAfterPush ignores the cancellation of the
+// request's context.
+func TestEnsureDefaultBranchAfterPushSurvivesCancel(t *testing.T) {
+	dir := branchRepo(t, "gone", "a", "main")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := EnsureDefaultBranchAfterPush(ctx, dir); err != nil {
+		t.Fatalf("EnsureDefaultBranchAfterPush: %v", err)
+	}
+	if got := gittest.Git(t, dir, nil, "symbolic-ref", "HEAD"); got != "refs/heads/main" {
+		t.Errorf("HEAD = %s, want refs/heads/main", got)
+	}
+}
