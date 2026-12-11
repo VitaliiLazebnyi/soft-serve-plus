@@ -687,6 +687,13 @@ func TestUIDeliversRendersToEveryPage(t *testing.T) {
 // the repository list.
 func newRepoTestUI(t *testing.T) *Model {
 	t.Helper()
+	return newRepoTestUIAs(t, nil)
+}
+
+// newRepoTestUIAs is newRepoTestUI for a session of the user as makes, called
+// with the backend once the repositories exist; nil makes an anonymous one.
+func newRepoTestUIAs(t *testing.T, as func(*backend.Backend) proto.User) *Model {
+	t.Helper()
 	ctx := t.Context()
 	e := backendtest.New(t)
 	cfg, be := e.Cfg, e.Backend
@@ -696,6 +703,9 @@ func newRepoTestUI(t *testing.T) *Model {
 		}
 	}
 
+	if as != nil {
+		ctx = proto.WithUserContext(ctx, as(be))
+	}
 	ui := New(uitest.NewCommon(t, ctx, cfg, be), 80, 40, "")
 	ui.pages[selectionPage] = selection.New(ui.common)
 	ui.pages[repoPage] = repo.New(ui.common,
@@ -906,6 +916,72 @@ func TestUIRecheckKeepsReadableRepo(t *testing.T) {
 	recheck(t, ui)
 	if got := shownRepo(t, ui); got != "a" || ui.state == errorState {
 		t.Fatalf("the UI shows %q in state %v; want a, no error", got, ui.state)
+	}
+}
+
+// The wheel and a resize load data on the repository page as input does, so
+// they run the check too: a repository made private is dropped on either.
+func TestUIRecheckOnWheelAndResize(t *testing.T) {
+	t.Parallel()
+	for name, msg := range map[string]tea.Msg{
+		"wheel":  tea.MouseWheelMsg{Button: tea.MouseWheelDown},
+		"resize": tea.WindowSizeMsg{Width: 90, Height: 30},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := newRepoTestUI(t)
+			settleUI(t, ui, ui.openRepoCmd("a")())
+			if err := ui.common.Backend.SetPrivate(ui.common.Context(), fixtureAdmin(t, ui.common.Backend), "a", true); err != nil {
+				t.Fatal(err)
+			}
+			ui.recheckEvery = time.Nanosecond
+			time.Sleep(time.Millisecond)
+			settleUI(t, ui, msg)
+			if ui.activePage != selectionPage || !errors.Is(ui.error, common.ErrMissingRepo) {
+				t.Fatalf("page %v, error %v; want the selection page and the missing repository error", ui.activePage, ui.error)
+			}
+		})
+	}
+}
+
+// The check reads the session's account again: an admin who was demoted, or
+// whose account was deleted, loses the private repository they had open.
+func TestUIRecheckReadsUserAgain(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*testing.T, *Model){
+		"demoted": func(t *testing.T, ui *Model) {
+			if err := ui.common.Backend.SetAdmin(ui.common.Context(), "boss", false); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"deleted": func(t *testing.T, ui *Model) {
+			if err := ui.common.Backend.DeleteUser(ui.common.Context(), "boss"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := newRepoTestUIAs(t, func(be *backend.Backend) proto.User {
+				u, err := be.CreateUser(context.Background(), "boss", proto.UserOptions{Admin: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := be.SetPrivate(context.Background(), fixtureAdmin(t, be), "a", true); err != nil {
+					t.Fatal(err)
+				}
+				return u
+			})
+			settleUI(t, ui, ui.openRepoCmd("a")())
+			if got := shownRepo(t, ui); got != "a" {
+				t.Fatalf("the UI shows %q, want a", got)
+			}
+			change(t, ui)
+			recheck(t, ui)
+			if ui.activePage != selectionPage || !errors.Is(ui.error, common.ErrMissingRepo) {
+				t.Fatalf("page %v, error %v; want the selection page and the missing repository error", ui.activePage, ui.error)
+			}
+		})
 	}
 }
 
