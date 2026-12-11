@@ -189,12 +189,12 @@ type HTTPConfig struct {
 	// from or writing to the client before it is closed. 0 means no limit.
 	IdleTimeout int `env:"IDLE_TIMEOUT" yaml:"idle_timeout"`
 
-	// MaxConnections is the maximum number of git and LFS requests served at
-	// once. 0 means no limit.
+	// MaxConnections is the maximum number of git, LFS and go get requests
+	// served at once. 0 means no limit.
 	MaxConnections int `env:"MAX_CONNECTIONS" yaml:"max_connections"`
 
-	// MaxConnectionsPerIP is the maximum number of git and LFS requests
-	// served at once from one client address (one IPv4 address, or one IPv6
+	// MaxConnectionsPerIP is the maximum number of git, LFS and go get
+	// requests served at once from one client address (one IPv4 address, or one IPv6
 	// /64). 0 means no limit. Loopback clients are not limited by it, so a
 	// reverse proxy on the same host is not; behind a reverse proxy that
 	// connects from a non-loopback address, such as another host or another
