@@ -3059,3 +3059,88 @@ func TestSSHGitProcessLimitDefaults(t *testing.T) {
 		t.Fatalf("git_idle_timeout = %d, want a timeout so an idle service cannot hold a place", cfg.SSH.GitIdleTimeout)
 	}
 }
+
+// An integer setting takes the same range from the environment as from
+// the file. The settings are 64-bit, so a value above MaxInt32 must not be
+// refused or truncated by either source.
+func TestNumericSettingsEnvMatchesYAML(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("an int holds no value above MaxInt32 on this platform")
+	}
+	const big = int64(1) << 40
+	type setting struct{ env, yaml []string }
+	var settings []setting
+	var walk func(rt reflect.Type, envPre string, yamlPath []string)
+	walk = func(rt reflect.Type, envPre string, yamlPath []string) {
+		for i := range rt.NumField() {
+			f := rt.Field(i)
+			ft := f.Type
+			if ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			yname, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+			switch {
+			case ft.Kind() == reflect.Struct && f.Tag.Get("envPrefix") != "":
+				walk(ft, envPre+f.Tag.Get("envPrefix"), append(slices.Clone(yamlPath), yname))
+			case f.Tag.Get("env") != "" && (ft == reflect.TypeFor[int]() || ft == reflect.TypeFor[int64]()):
+				settings = append(settings, setting{
+					env:  []string{envPre + f.Tag.Get("env")},
+					yaml: append(slices.Clone(yamlPath), yname),
+				})
+			}
+		}
+	}
+	walk(reflect.TypeFor[Config](), "SOFT_SERVE_", nil)
+	if len(settings) < 10 {
+		t.Fatalf("found only %d numeric settings", len(settings))
+	}
+
+	get := func(c *Config, path []string) int64 {
+		v := reflect.ValueOf(c).Elem()
+		for _, p := range path {
+			for i := range v.NumField() {
+				name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("yaml"), ",")
+				if name == p {
+					v = v.Field(i)
+					break
+				}
+			}
+			for v.Kind() == reflect.Pointer {
+				v = v.Elem()
+			}
+		}
+		return v.Int()
+	}
+
+	for _, s := range settings {
+		t.Run(s.env[0], func(t *testing.T) {
+			t.Setenv(s.env[0], strconv.FormatInt(big, 10))
+			fromEnv := DefaultConfig()
+			if err := fromEnv.readEnv(); err != nil {
+				t.Fatalf("readEnv() = %v", err)
+			}
+
+			var b strings.Builder
+			for i, p := range s.yaml {
+				b.WriteString(strings.Repeat("  ", i) + p + ":")
+				if i == len(s.yaml)-1 {
+					fmt.Fprintf(&b, " %d\n", big)
+				} else {
+					b.WriteString("\n")
+				}
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fromFile := DefaultConfig()
+			if err := fromFile.readFile(path); err != nil {
+				t.Fatalf("readFile() = %v", err)
+			}
+
+			if got, want := get(fromEnv, s.yaml), get(fromFile, s.yaml); got != want || got != big {
+				t.Errorf("env = %d, yaml = %d, want %d", got, want, big)
+			}
+		})
+	}
+}
