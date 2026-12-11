@@ -4,6 +4,7 @@ package webhook
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -36,7 +37,10 @@ import (
 // attempt would fail after about 8 seconds with ETIMEDOUT and never be sent
 // again. A connect that timed out never reached the receiver, so trying it
 // again cannot deliver twice. Every attempt still goes through the SSRF checks
-// and the allowlist.
+// and the allowlist. The client's own timeout (ssrf.ClientTimeout, 30 s) still
+// bounds the request: net/http does not cancel a dial when the request times
+// out, so a stall that outlasts it fails the delivery during the last attempt,
+// and a connect that completes afterwards only goes to the idle pool.
 //
 // SOFT_SERVE_TEST_WEBHOOK_MAX_DELIVERIES lowers how many deliveries each
 // webhook keeps, so a test can reach the limit with a few events.
@@ -54,7 +58,9 @@ func testClient(c *http.Client) *http.Client {
 			rc.Transport = t
 			return &rc
 		}
-		return c
+		// The ssrf client always has an *http.Transport. If that changes,
+		// fail loudly rather than drop the retry without a sign.
+		panic(fmt.Sprintf("webhook: test client transport is %T, want *http.Transport", c.Transport))
 	}
 	network := "tcp"
 	if path, ok := strings.CutPrefix(addr, "unix:"); ok {
