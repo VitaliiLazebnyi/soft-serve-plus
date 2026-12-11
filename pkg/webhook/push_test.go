@@ -580,3 +580,27 @@ func TestNewPushEventSkipsMalformedCommits(t *testing.T) {
 		})
 	}
 }
+
+// A tag may point at a tree. The event still goes out, with no commits,
+// where git log on it would fail and drop the event.
+func TestNewPushEventNonCommitTip(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	path, _ := gitRepo(t)
+	tree := gitOutput(t, path, "rev-parse", "main^{tree}")
+	runGit(t, path, "update-ref", "refs/tags/tree-tag", tree)
+
+	ev, err := e.s.NewPushEvent(e.ctx, e.sender(), e.senderRepo(path), "refs/tags/tree-tag", zeroHash, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(ev.Commits); got != 0 {
+		t.Fatalf("len(ev.Commits) = %v, want %v", got, 0)
+	}
+	if ev.Commits == nil {
+		t.Fatal("ev.Commits is nil, want an empty list")
+	}
+	if !ev.Created {
+		t.Fatal("not true: ev.Created")
+	}
+}

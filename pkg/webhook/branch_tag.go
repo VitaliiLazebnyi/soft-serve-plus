@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
@@ -26,6 +27,10 @@ type BranchTagEvent struct {
 
 // NewBranchTagEvent builds the payload for a branch or tag event.
 func (s *Sender) NewBranchTagEvent(ctx context.Context, user proto.User, repo proto.Repository, ref, before, after string) (BranchTagEvent, error) {
+	if !strings.HasPrefix(ref, "refs/heads/") && !strings.HasPrefix(ref, "refs/tags/") {
+		return BranchTagEvent{}, fmt.Errorf("invalid branch or tag event: ref=%q is not a branch or tag", ref)
+	}
+
 	var event Event
 	if git.IsZeroHash(before) {
 		event = EventBranchTagCreate

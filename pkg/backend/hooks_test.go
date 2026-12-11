@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -773,5 +774,37 @@ func TestAfterPushRecordsEventsOverTheJobBudget(t *testing.T) {
 	}
 	if got := over; got != 3 {
 		t.Fatalf("events over the budget = %v, want %v", got, 3)
+	}
+}
+
+// Only branches and tags make branch/tag events; a created or deleted
+// refs/notes/* ref makes just a push event.
+func TestForEachPushEventBranchTagNamespace(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	commit := makeCommit(t, e.be.repoPath("repo"))
+	subs := pushSubscribers{
+		webhook.EventBranchTagCreate: {{ID: 1}},
+		webhook.EventBranchTagDelete: {{ID: 1}},
+		webhook.EventPush:            {{ID: 2}},
+	}
+	refs := []hooks.HookArg{
+		{OldSha: zeroSha, NewSha: commit, RefName: "refs/notes/commits"},
+		{OldSha: commit, NewSha: zeroSha, RefName: "refs/notes/commits"},
+		{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/dev"},
+		{OldSha: commit, NewSha: zeroSha, RefName: "refs/tags/v1"},
+	}
+	var got []webhook.Event
+	e.be.forEachPushEvent(e.ctx, e.repo, e.admin, refs, subs, func(_ []models.Webhook, ev webhook.EventPayload) bool {
+		got = append(got, ev.Event())
+		return true
+	})
+	want := []webhook.Event{
+		webhook.EventPush, webhook.EventPush,
+		webhook.EventBranchTagCreate, webhook.EventPush,
+		webhook.EventBranchTagDelete, webhook.EventPush,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("events = %v, want %v", got, want)
 	}
 }
