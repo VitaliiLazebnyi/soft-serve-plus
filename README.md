@@ -1,5 +1,11 @@
 # Soft Serve Plus
 
+> [!NOTE]
+> This repository uses SHA-256 object IDs. It is a fork of
+> [charmbracelet/soft-serve](https://github.com/charmbracelet/soft-serve); the earlier SHA-1
+> history, with the GitHub fork link, issues and pull requests, is archived at
+> [VitaliiLazebnyi/soft-serve-plus-sha1](https://github.com/VitaliiLazebnyi/soft-serve-plus-sha1).
+
 <p>
     <a href="https://github.com/VitaliiLazebnyi/soft-serve-plus/actions/workflows/build.yml"><img src="https://github.com/VitaliiLazebnyi/soft-serve-plus/actions/workflows/build.yml/badge.svg" alt="Build Status"></a>
 </p>
