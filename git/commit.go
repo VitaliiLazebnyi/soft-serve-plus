@@ -87,6 +87,33 @@ func (r *Repository) CatFileCommit(rev string) (c *Commit, err error) {
 	return c, nil
 }
 
+// catFileCommits is CatFileCommit for many revisions at once: git-module
+// reads them with one git process, instead of the two each CatFileCommit
+// runs. The results are in the order of revs; a commit that is malformed
+// has an ErrMalformedCommit in the second result and a nil commit, as
+// CatFileCommit would return, and the error is for a failure of the whole
+// read.
+func (r *Repository) catFileCommits(revs []string) ([]*Commit, []error, error) {
+	if len(revs) == 0 {
+		return nil, nil, nil
+	}
+	commits, errs, err := r.gm.CatFileCommits(revs, git.CatFileCommitOptions{CommandOptions: git.CommandOptions{Context: r.ctx}})
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, c := range commits {
+		switch {
+		case errs[i] != nil:
+			log.Debug("cannot parse commit", "path", r.Path, "rev", revs[i], "reason", errs[i])
+			commits[i], errs[i] = nil, fmt.Errorf("%w: %s", ErrMalformedCommit, revs[i])
+		case c.Author == nil || c.Committer == nil:
+			log.Debug("cannot parse commit", "path", r.Path, "rev", revs[i], "reason", "no author or committer")
+			commits[i], errs[i] = nil, fmt.Errorf("%w: %s", ErrMalformedCommit, revs[i])
+		}
+	}
+	return commits, errs, nil
+}
+
 // BranchCommit returns the commit the branch (a short name such as "main")
 // points to. See CatFileCommit.
 func (r *Repository) BranchCommit(branch string) (*Commit, error) {
@@ -110,8 +137,8 @@ type LogOptions struct {
 	Args []string
 }
 
-// Log returns the commits reachable from rev, newest first. It reads each
-// commit through CatFileCommit, under r's context, and leaves out the
+// Log returns the commits reachable from rev, newest first. It reads them
+// all with one git process (see catFileCommits), under r's context, and leaves out the
 // commits it cannot parse, so one malformed commit does not hide the
 // others.
 func (r *Repository) Log(rev string, opt LogOptions) ([]*Commit, error) {
@@ -119,19 +146,15 @@ func (r *Repository) Log(rev string, opt LogOptions) ([]*Commit, error) {
 	if err != nil {
 		return nil, err
 	}
-	commits := make([]*Commit, 0, len(ids))
-	for _, id := range ids {
-		if err := r.ctx.Err(); err != nil {
-			return nil, err
+	read, errs, err := r.catFileCommits(ids)
+	if err != nil {
+		return nil, err
+	}
+	commits := make([]*Commit, 0, len(read))
+	for i, c := range read {
+		if errs[i] == nil {
+			commits = append(commits, c)
 		}
-		c, err := r.CatFileCommit(id)
-		if errors.Is(err, ErrMalformedCommit) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		commits = append(commits, c)
 	}
 	return commits, nil
 }
