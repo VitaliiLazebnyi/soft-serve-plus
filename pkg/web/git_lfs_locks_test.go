@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +14,11 @@ import (
 	"time"
 
 	"github.com/charmbracelet/soft-serve/pkg/access"
+	"github.com/charmbracelet/soft-serve/pkg/db"
+	"github.com/charmbracelet/soft-serve/pkg/db/models"
 	"github.com/charmbracelet/soft-serve/pkg/lfs"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
+	"github.com/charmbracelet/soft-serve/pkg/store"
 	"github.com/gorilla/mux"
 )
 
@@ -568,5 +572,67 @@ func TestLFSLockCreateRejectsInvalidPath(t *testing.T) { //nolint:tparallel // t
 	f.s.serveRoute((*server).serviceLfsLocks, w, req, rc)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d: %s", w.Code, http.StatusCreated, w.Body)
+	}
+}
+
+// lockLookupFailsStore fails every lock lookup by ID, as a database that is
+// down would.
+type lockLookupFailsStore struct {
+	store.Store
+}
+
+func (s lockLookupFailsStore) GetLFSLockByID(context.Context, db.Handler, int64, int64) (models.LFSLock, error) {
+	return models.LFSLock{}, errors.New("database is down")
+}
+
+// An unlock whose lock lookup fails for a reason other than a missing lock
+// is answered 500, not 404: a 404 would tell git-lfs the lock does not exist.
+// A lock that is missing is still a 404.
+func TestLFSLockUnlockLookupErrorIsInternal(t *testing.T) {
+	t.Parallel()
+	f := newLocksFixture(t)
+	lock, err := f.env.datastore.GetLFSLockForPath(f.ctx, f.env.dbx, f.owner.repo.ID(), "a.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.env.useStore(lockLookupFailsStore{Store: f.env.datastore})
+	f.s = f.env.server(t)
+
+	id := strconv.FormatInt(lock.ID, 10)
+	req := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/repo.git/info/lfs/locks/"+id+"/unlock",
+		strings.NewReader(`{"force":false}`))
+	req.Header.Set("Accept", lfs.MediaType)
+	req.Header.Set("Content-Type", lfs.MediaType)
+	req = mux.SetURLVars(req, map[string]string{"lock_id": id})
+	w := httptest.NewRecorder()
+	f.s.serveRoute((*server).serviceLfsLocksDelete, w, req, f.owner)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d: %s", w.Code, http.StatusInternalServerError, w.Body)
+	}
+	var resp lfs.ErrorResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Message != "internal server error" {
+		t.Errorf("message = %q, want %q", resp.Message, "internal server error")
+	}
+}
+
+// An unlock of a lock that does not exist is still answered 404.
+func TestLFSLockUnlockMissingLockIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := newLocksFixture(t)
+
+	req := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/repo.git/info/lfs/locks/999/unlock",
+		strings.NewReader(`{"force":false}`))
+	req.Header.Set("Accept", lfs.MediaType)
+	req.Header.Set("Content-Type", lfs.MediaType)
+	req = mux.SetURLVars(req, map[string]string{"lock_id": "999"})
+	w := httptest.NewRecorder()
+	f.s.serveRoute((*server).serviceLfsLocksDelete, w, req, f.owner)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d: %s", w.Code, http.StatusNotFound, w.Body)
 	}
 }
