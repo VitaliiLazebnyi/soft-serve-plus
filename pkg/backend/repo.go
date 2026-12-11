@@ -1039,11 +1039,11 @@ func (d *Backend) deleteRepoRow(ctx context.Context, name string, id int64, keep
 		// A COMMIT whose answer was lost, as when the connection drops
 		// during it, can have committed. The row decides: with it gone the
 		// repository is deleted and its files go too, rather than staying
-		// without a row and blocking the name. A row under another name
-		// holds the ID since a create reused it, so the delete committed
-		// then too.
-		switch rowName, cerr := d.repoRowName(context.WithoutCancel(ctx), repoID); {
-		case errors.Is(cerr, db.ErrRecordNotFound), cerr == nil && rowName != name:
+		// without a row and blocking the name. A row that is still there,
+		// whatever its name, is not proof: a rename of the same row can
+		// have committed after the failed delete, and its files must stay.
+		switch _, cerr := d.repoRowName(context.WithoutCancel(ctx), repoID); {
+		case errors.Is(cerr, db.ErrRecordNotFound):
 			d.logger.Warn("repository deletion committed although its transaction reported an error", "repo", name, "err", err)
 			return repoID, nil
 		case cerr != nil:
