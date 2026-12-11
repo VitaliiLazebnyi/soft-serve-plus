@@ -1014,7 +1014,7 @@ dumb protocol is not served: its requests (`info/refs` without a smart
 `GIT_SMART_HTTP=0`, are refused: GET and HEAD requests are answered `403`
 with no caching.
 
-You can generate user access tokens through the SSH command line interface. Access tokens can have an optional expiration date. Use your access token as the HTTP Basic username or password to access your Soft Serve Plus repos through HTTP.
+You can generate user access tokens through the SSH command line interface. Access tokens can have an optional expiration date. A user can have at most 100 unexpired tokens; expired ones are not counted, and creating another is refused until one is deleted. Use your access token as the HTTP Basic username or password to access your Soft Serve Plus repos through HTTP.
 
 There is no password login over HTTP: HTTP Basic credentials must carry an
 access token, as the username or as the password. With the token as the
