@@ -61,7 +61,7 @@ const connectAttempts = 3
 // out, "ssh: connect to host 127.0.0.1 port N: Operation timed out" (macOS)
 // or "Connection timed out" (Linux), counts too. A refused connect does not:
 // the server is not listening.
-var connectFailed = regexp.MustCompile(`(?m)^(fatal: (unable to access '[^']*': Failed to connect to \S+ port \d+|unable to connect to \S+:$)|ssh: connect to host \S+ port \d+: (Operation|Connection) timed out\r?$)`)
+var connectFailed = regexp.MustCompile(`(?m)^(fatal: (unable to access '[^']*': Failed to connect to \S+ port \d+|unable to connect to \S+:\r?$)|ssh: connect to host \S+ port \d+: (Operation|Connection) timed out\r?$)`)
 
 // execBounded runs name with args as ts.Exec does, through the test binary
 // in runBounded, which kills the command if it has not exited within

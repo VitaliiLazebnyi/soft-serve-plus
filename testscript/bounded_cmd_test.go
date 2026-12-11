@@ -175,6 +175,7 @@ func TestGitConnectRetry(t *testing.T) {
 		{"http connect fails twice", `if [ "$(wc -l < "$RUNS")" -lt 3 ]; then ` + refused + `; fi; echo cloned`, "git clone x\nstdout cloned\n", true, connectAttempts},
 		{"daemon connect fails twice", `if [ "$(wc -l < "$RUNS")" -lt 3 ]; then ` + daemonRefused + `; fi; echo cloned`, "git clone x\nstdout cloned\n", true, connectAttempts},
 		{"ssh connect times out twice", `if [ "$(wc -l < "$RUNS")" -lt 3 ]; then ` + sshTimedOut + `; fi; echo fetched`, "git fetch\nstdout fetched\n", true, connectAttempts},
+		{"ssh connect times out on Linux", `if [ "$(wc -l < "$RUNS")" -lt 2 ]; then echo "ssh: connect to host 127.0.0.1 port 1: Connection timed out" >&2; exit 128; fi; echo fetched`, "git fetch\nstdout fetched\n", true, 2},
 		{"ssh connect refused", `echo "ssh: connect to host 127.0.0.1 port 1: Connection refused" >&2; exit 128`, "! git fetch\n", true, 1},
 		{"server's message quoting ssh", `echo "remote: ssh: connect to host 127.0.0.1 port 1: Operation timed out" >&2; exit 128`, "! git fetch\n", true, 1},
 		{"connect always fails", refused, "! git clone x\n", true, connectAttempts},
