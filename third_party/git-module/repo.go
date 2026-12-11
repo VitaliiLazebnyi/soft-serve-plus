@@ -592,16 +592,20 @@ type RevParseOptions struct {
 }
 
 // RevParse returns full length (40) commit ID by given revision in the
-// repository.
+// repository. The revision is always read as a revision, never as an option:
+// a rev such as "--git-dir" is an error, not git's output for that option.
 func (r *Repository) RevParse(rev string, opts ...RevParseOptions) (string, error) {
 	var opt RevParseOptions
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
 
+	// --verify makes git fail unless rev names exactly one object, and
+	// --end-of-options stops git from reading a rev that starts with "-" as
+	// one of its options.
 	commitID, err := NewCommand("rev-parse").
 		AddOptions(opt.CommandOptions).
-		AddArgs(rev).
+		AddArgs("--verify", "--end-of-options", rev).
 		RunInDirWithTimeout(opt.Timeout, r.path)
 	if err != nil {
 		if strings.Contains(err.Error(), "exit status 128") {
