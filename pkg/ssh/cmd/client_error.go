@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/charmbracelet/soft-serve/pkg/backend"
+	"github.com/charmbracelet/soft-serve/pkg/db"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
 	"github.com/charmbracelet/soft-serve/pkg/webhook"
 )
@@ -39,10 +40,18 @@ var refusals = []error{
 	context.DeadlineExceeded,
 }
 
+// errAlreadyExists answers a create or rename onto a username, or an add of
+// a public key, that another row already holds. The database does not say
+// which of the two collided, and the message does not need to: the caller
+// is a signed-in user, and repository create already answers "already
+// exists" for a taken name. It is the caller's mistake, not a fault of
+// the server, so it is not logged as one.
+var errAlreadyExists = errors.New("username or public key already exists")
+
 // clientError returns err, the failure of the backend call what, for the
-// client: a refusal (see refusals) unchanged, and anything else, such as a
-// foreign key failure or a duplicate key, which would tell a user which
-// usernames exist, logged with its cause and replaced by
+// client: a refusal (see refusals) unchanged, a duplicate key as
+// errAlreadyExists without the database's wording, and anything else, such
+// as a foreign key failure, logged with its cause and replaced by
 // proto.ErrServerFault. A failure that came with ctx ending is logged at
 // Debug: the client went away, the server did not fail.
 func (cmds *Commands) clientError(ctx context.Context, what string, err error) error {
@@ -53,6 +62,9 @@ func (cmds *Commands) clientError(ctx context.Context, what string, err error) e
 		if errors.Is(err, r) {
 			return err
 		}
+	}
+	if errors.Is(err, db.ErrDuplicateKey) {
+		return errAlreadyExists
 	}
 	if ctx.Err() != nil {
 		cmds.logger.Debug("failed to "+what, "err", err)
