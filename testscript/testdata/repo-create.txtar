@@ -1,7 +1,7 @@
 # vi: set ft=conf
 
 # convert crlf to lf on windows
-[windows] dos2unix readme.md branch_list.1.txt info.txt
+[windows] dos2unix branch_list.1.txt info.txt
 
 # start soft serve
 exec soft serve &
@@ -78,7 +78,7 @@ grep 'bar.png' tree.txt
 
 # cat blob
 soft repo blob repo1 README.md
-cmp stdout readme.md
+cmp stdout repo1/README.md
 
 # cat blob that doesn't exist
 ! soft repo blob repo1 README.txt
@@ -134,8 +134,6 @@ usoft repo delete repo2
 [windows] ! stderr .
 
 
--- readme.md --
-# Project\nfoo
 -- branch_list.1.txt --
 branch1
 master
