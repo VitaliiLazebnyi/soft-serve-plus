@@ -7,6 +7,7 @@ package git
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -89,10 +90,16 @@ func (c *Command) SetTimeout(timeout time.Duration) {
 
 // AddOptions adds options to the command.
 // Note: only the last option will take effect if there are duplicated options.
+// A zero Timeout or nil Context leaves the value set earlier alone, so options
+// that carry only arguments do not clear a context given before.
 func (c *Command) AddOptions(opts ...CommandOptions) *Command {
 	for _, opt := range opts {
-		c.timeout = opt.Timeout
-		c.ctx = opt.Context
+		if opt.Timeout != 0 {
+			c.timeout = opt.Timeout
+		}
+		if opt.Context != nil {
+			c.ctx = opt.Context
+		}
 		c.AddArgs(opt.Args...)
 		c.AddEnvs(opt.Envs...)
 	}
@@ -154,7 +161,8 @@ type RunInDirOptions struct {
 // pipes stdin from supplied io.Reader, and pipes stdout and stderr to supplied
 // io.Writer. DefaultTimeout will be used if the timeout duration is less than
 // time.Nanosecond (i.e. less than or equal to 0). It returns an ErrExecTimeout
-// if the execution was timed out.
+// if the execution was timed out, and the context's error (e.g.
+// context.Canceled) if the context was cancelled.
 func (c *Command) RunInDirWithOptions(dir string, opts ...RunInDirOptions) (err error) {
 	var opt RunInDirOptions
 	if len(opts) > 0 {
@@ -198,12 +206,7 @@ func (c *Command) RunInDirWithOptions(dir string, opts ...RunInDirOptions) (err 
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer func() {
-			cancel()
-			if err == context.DeadlineExceeded {
-				err = ErrExecTimeout
-			}
-		}()
+		defer cancel()
 	}
 
 	cmd := exec.CommandContext(ctx, c.name, c.args...)
@@ -218,25 +221,21 @@ func (c *Command) RunInDirWithOptions(dir string, opts ...RunInDirOptions) (err 
 		return err
 	}
 
-	result := make(chan error)
-	go func() {
-		result <- cmd.Wait()
-	}()
-
-	select {
-	case <-ctx.Done():
-		<-result
-		if cmd.Process != nil && cmd.ProcessState != nil && !cmd.ProcessState.Exited() {
-			if err := cmd.Process.Kill(); err != nil {
-				return fmt.Errorf("kill process: %v", err)
-			}
-		}
-
-		return ErrExecTimeout
-	case err = <-result:
+	// exec.CommandContext kills the process when ctx ends, so Wait alone
+	// covers cancellation and timeout.
+	err = cmd.Wait()
+	if err == nil || ctx.Err() == nil {
 		return err
 	}
-
+	// A process that exited successfully just as ctx ended still produced
+	// its result; Wait reports ctx's error in that case.
+	if cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		return nil
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return ErrExecTimeout
+	}
+	return ctx.Err()
 }
 
 // RunInDirPipeline executes the command in given directory and default timeout
