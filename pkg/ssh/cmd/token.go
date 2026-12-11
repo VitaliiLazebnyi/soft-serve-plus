@@ -52,7 +52,7 @@ func (cmds *Commands) TokenCommand() *cobra.Command {
 
 			token, err := be.CreateAccessToken(ctx, user, name, expiresAt)
 			if err != nil {
-				return err
+				return cmds.clientError(ctx, "create access token", err)
 			}
 
 			notice := "Access token created"
@@ -85,7 +85,7 @@ func (cmds *Commands) TokenCommand() *cobra.Command {
 
 			tokens, err := be.ListAccessTokens(ctx, user)
 			if err != nil {
-				return err
+				return cmds.clientError(ctx, "list access tokens", err)
 			}
 
 			if len(tokens) == 0 {
@@ -136,7 +136,7 @@ func (cmds *Commands) TokenCommand() *cobra.Command {
 			}
 
 			if err := be.DeleteAccessToken(ctx, user, id); err != nil {
-				return err
+				return cmds.clientError(ctx, "delete access token", err)
 			}
 
 			cmd.PrintErrln("Access token deleted")

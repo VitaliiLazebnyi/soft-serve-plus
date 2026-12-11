@@ -113,7 +113,7 @@ func (cmds *Commands) userCreateCommand() *cobra.Command {
 			}
 
 			_, err := be.CreateUser(ctx, username, opts)
-			return err
+			return cmds.clientError(ctx, "create user", err)
 		},
 	}
 
@@ -133,7 +133,7 @@ func (cmds *Commands) userDeleteCommand() *cobra.Command {
 			be := cmds.be
 			username := args[0]
 
-			return be.DeleteUser(ctx, username)
+			return cmds.clientError(ctx, "delete user", be.DeleteUser(ctx, username))
 		},
 	}
 }
@@ -150,7 +150,7 @@ func (cmds *Commands) userListCommand() *cobra.Command {
 			be := cmds.be
 			users, err := be.Users(ctx)
 			if err != nil {
-				return err
+				return cmds.clientError(ctx, "list users", err)
 			}
 
 			sort.Strings(users)
@@ -179,7 +179,7 @@ func (cmds *Commands) userAddPubkeyCommand() *cobra.Command {
 				return err
 			}
 
-			return be.AddPublicKey(ctx, username, pk)
+			return cmds.clientError(ctx, "add public key", be.AddPublicKey(ctx, username, pk))
 		},
 	}
 }
@@ -200,7 +200,7 @@ func (cmds *Commands) userRemovePubkeyCommand() *cobra.Command {
 				return err
 			}
 
-			return be.RemovePublicKey(ctx, username, pk)
+			return cmds.clientError(ctx, "remove public key", be.RemovePublicKey(ctx, username, pk))
 		},
 	}
 }
@@ -220,7 +220,7 @@ func (cmds *Commands) userSetAdminCommand() *cobra.Command {
 				return err
 			}
 
-			return be.SetAdmin(ctx, username, admin)
+			return cmds.clientError(ctx, "set admin", be.SetAdmin(ctx, username, admin))
 		},
 	}
 }
@@ -270,7 +270,7 @@ func (cmds *Commands) userSetUsernameCommand() *cobra.Command {
 			username := args[0]
 			newUsername := args[1]
 
-			return be.SetUsername(ctx, username, newUsername)
+			return cmds.clientError(ctx, "set username", be.SetUsername(ctx, username, newUsername))
 		},
 	}
 }
