@@ -2911,3 +2911,42 @@ func TestFsckObjects(t *testing.T) {
 		t.Fatal("SOFT_SERVE_FSCK_OBJECTS=true did not enable fsck_objects")
 	}
 }
+
+// A SOFT_SERVE_* variable no setting reads is reported, such as a
+// misspelt one. A setting's variable, a removed setting's, and the ones the
+// server sets for hooks are not.
+func TestFindUnknownEnv(t *testing.T) {
+	got := findUnknownEnv([]string{
+		"PATH=/bin",
+		"SOFT_SERVE_DEFAULT_OBJECT_FROMAT=sha256",
+		"SOFT_SERVE_DEFAULT_OBJECT_FORMAT=sha256",
+		"SOFT_SERVE_DATA_PATH=/data",
+		"SOFT_SERVE_SSH_LISTEN_ADDR=:1",
+		"SOFT_SERVE_HTTP_CORS_ALLOWED_ORIGINS=*",
+		"SOFT_SERVE_SSH_MACS=x",
+		"SOFT_SERVE_CONFIG_LOCATION=c",
+		"SOFT_SERVE_REPO_NAME=r",
+		"SOFT_SERVE_HOOK_CONFIG=h",
+		"SOFT_SERVE_SSH_LISTEN_ADR=:1",
+		"SOFT_SERVE_SSH_LISTEN_ADR=:2",
+	})
+	want := []string{"SOFT_SERVE_DEFAULT_OBJECT_FROMAT", "SOFT_SERVE_SSH_LISTEN_ADR"}
+	if !slices.Equal(got, want) {
+		t.Errorf("findUnknownEnv = %v, want %v", got, want)
+	}
+}
+
+// Every variable the hooks get from the server is known, so the server
+// never warns about its own.
+func TestUnknownEnvFromLoad(t *testing.T) {
+	t.Setenv("SOFT_SERVE_DATA_PATH", t.TempDir())
+	t.Setenv("SOFT_SERVE_CONFIG_LOCATION", "")
+	t.Setenv("SOFT_SERVE_NAME_TYPO", "x")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.UnknownEnv(), []string{"SOFT_SERVE_NAME_TYPO"}; !slices.Equal(got, want) {
+		t.Errorf("UnknownEnv = %v, want %v", got, want)
+	}
+}
