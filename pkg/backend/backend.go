@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"charm.land/log/v2"
@@ -41,6 +42,11 @@ type Backend struct {
 	// deliveries runs the webhook deliveries in the background, bounded, and
 	// tracks them so shutdown can wait for them.
 	deliveries *deliveryQueue
+
+	// abandoned is set when shutdown stops waiting for the queued
+	// deliveries. A job that starts after that records its events as
+	// undelivered instead of sending them (see WaitForDeliveries).
+	abandoned atomic.Bool
 
 	// recorder records, in the background, the events dropped because the
 	// delivery queue was full, so a push does not wait for the writes.
