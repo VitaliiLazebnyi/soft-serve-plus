@@ -82,7 +82,7 @@ A [Docker image][docker] is available as `ghcr.io/vitaliilazebnyi/soft-serve-plu
 
 [docker]: https://github.com/VitaliiLazebnyi/soft-serve-plus/blob/main/docker.md
 
-Or build it from source (Go 1.27.4 or later is required):
+Or build it from source (Go 1.27.5 or later is required):
 
 ```bash
 git clone https://github.com/VitaliiLazebnyi/soft-serve-plus.git
@@ -919,7 +919,7 @@ Available Commands:
   anon-access   Set or get the default access level for anonymous users
 
 Flags:
-  -h, --help   help for settings
+  -h, --help[=true|false]   help for settings
 
 Use "ssh -p 23231 localhost settings [command] --help" for more information about a command.
 ```
@@ -1192,7 +1192,7 @@ Available Commands:
   webhook      Manage repository webhooks
 
 Flags:
-  -h, --help   help for repo
+  -h, --help[=true|false]   help for repo
 
 Use "ssh -p 23231 localhost repo [command] --help" for more information about a command.
 ```
@@ -1480,7 +1480,7 @@ Available Commands:
   update      Update a repository webhook
 
 Flags:
-  -h, --help   help for webhook
+  -h, --help[=true|false]   help for webhook
 ```
 
 Every attempt to send an event is recorded as a delivery, which `repo webhook
