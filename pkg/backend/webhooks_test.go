@@ -1703,6 +1703,7 @@ func TestDeliveryWithFullQueueIsDroppedAndRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.be.deliverAfterChange(e.ctx, whs, ev, true)
+	e.drainRecordings(t)
 
 	if !strings.Contains(e.logs.String(), "webhook event dropped: delivery queue is full") {
 		t.Fatal("not true: strings.Contains(e.logs.String(), \"webhook event dropped: delivery queue is full\")")
@@ -1987,6 +1988,7 @@ func TestDeliveryForBusyRepoIsDroppedAndRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.be.deliverAfterChange(e.ctx, whs, ev, true)
+	e.drainRecordings(t)
 
 	if !strings.Contains(e.logs.String(), "webhook event dropped: repository has too many pending deliveries") {
 		t.Fatal("not true: strings.Contains(e.logs.String(), \"webhook event dropped: repository has too many pending deliveries\")")

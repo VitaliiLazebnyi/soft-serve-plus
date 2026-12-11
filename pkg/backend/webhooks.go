@@ -622,10 +622,119 @@ func (d *Backend) deliverAfterChange(ctx context.Context, hooks []models.Webhook
 		reason = errRepoDeliveriesFull
 	}
 	if reason != nil && record {
-		if err := d.webhooks.RecordUndelivered(bg, hooks, ev, reason); err != nil {
-			d.logger.Error("dropped webhook event not recorded", "event", ev.Event(), "repo_id", ev.RepositoryID(), "err", err)
-		}
+		d.recordDropped("webhook event", ev.RepositoryID(), func() {
+			ctx, cancel := context.WithTimeout(bg, maxRecordJobTime)
+			defer cancel()
+			if err := d.webhooks.RecordUndelivered(ctx, hooks, ev, reason); err != nil {
+				d.logger.Error("dropped webhook event not recorded", "event", ev.Event(), "repo_id", ev.RepositoryID(), "err", err)
+			}
+		})
 	}
+}
+
+// recordDropped runs job, which records dropped events, on the background
+// recorder, so the caller, often a push, does not wait for the database
+// writes: each recorded delivery costs a transaction to insert it and one to
+// prune the old ones. If the recorder is already backed up, the job is not
+// run and the drop is only logged; the queue was full to begin with, so
+// recording must not become a second unbounded backlog.
+func (d *Backend) recordDropped(what string, repoID int64, job func()) {
+	if !d.recorder.submit(job) {
+		d.logger.Error(what+" dropped and not recorded: too many recordings pending", "repo_id", repoID, "pending", maxPendingRecordings)
+	}
+}
+
+// maxPendingRecordings bounds the recording jobs waiting for the recorder, and
+// maxRecordJobTime the time one of them may take.
+const (
+	maxPendingRecordings = 256
+	maxRecordJobTime     = afterChangeTimeout
+)
+
+// recorder runs the jobs that record dropped events, one at a time, in the
+// order they were submitted, with at most maxPending waiting. Like
+// deliveryQueue it counts them until they have run, so shutdown can wait.
+type recorder struct {
+	maxPending int
+	logger     *log.Logger
+
+	mu      sync.Mutex
+	running bool
+	queue   []func()
+	count   int // queued plus running
+	idle    chan struct{}
+}
+
+func newRecorder(maxPending int, logger *log.Logger) *recorder {
+	return &recorder{maxPending: maxPending, logger: logger}
+}
+
+// submit queues job and reports false, without queueing it, if maxPending jobs
+// are already waiting. It never blocks on a running job.
+func (r *recorder) submit(job func()) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.count >= r.maxPending {
+		return false
+	}
+	r.count++
+	r.queue = append(r.queue, job)
+	if !r.running {
+		r.running = true
+		go r.work()
+	}
+	return true
+}
+
+func (r *recorder) work() {
+	for {
+		r.mu.Lock()
+		if len(r.queue) == 0 {
+			r.running = false
+			r.mu.Unlock()
+			return
+		}
+		job := r.queue[0]
+		r.queue[0] = nil
+		r.queue = r.queue[1:]
+		r.mu.Unlock()
+
+		r.run(job)
+
+		r.mu.Lock()
+		r.count--
+		if r.count == 0 && r.idle != nil {
+			close(r.idle)
+			r.idle = nil
+		}
+		r.mu.Unlock()
+	}
+}
+
+// run runs one job, logging a panic in it instead of crashing the process.
+func (r *recorder) run(job func()) {
+	defer func() {
+		if p := recover(); p != nil {
+			r.logger.Error("recording dropped webhook events panicked", "panic", p, "stack", string(debug.Stack()))
+		}
+	}()
+	job()
+}
+
+// pending returns how many jobs are queued or running and a channel that is
+// closed once none are.
+func (r *recorder) pending() (int, <-chan struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	finished := make(chan struct{})
+	if r.count == 0 {
+		close(finished)
+	} else if r.idle == nil {
+		r.idle = finished
+	} else {
+		finished = r.idle
+	}
+	return r.count, finished
 }
 
 // enqueueResult is the outcome of deliveryQueue.enqueue.
@@ -854,15 +963,20 @@ func (d *Backend) StopDeliveries() {
 // the servers have stopped accepting requests.
 func (d *Backend) WaitForDeliveries(ctx context.Context) {
 	pending, finished := d.deliveries.close()
-	if pending == 0 {
+	recording, recorded := d.recorder.pending()
+	if pending == 0 && recording == 0 {
 		return
 	}
-	d.logger.Info("waiting for webhook deliveries", "pending", pending)
-	select {
-	case <-finished:
-	case <-ctx.Done():
-		left, _ := d.deliveries.pending()
-		d.logger.Warn("shutting down with webhook deliveries still running", "pending", left, "err", ctx.Err())
+	d.logger.Info("waiting for webhook deliveries", "pending", pending, "recording", recording)
+	for _, c := range []<-chan struct{}{finished, recorded} {
+		select {
+		case <-c:
+		case <-ctx.Done():
+			left, _ := d.deliveries.pending()
+			recording, _ := d.recorder.pending()
+			d.logger.Warn("shutting down with webhook deliveries still running", "pending", left, "recording", recording, "err", ctx.Err())
+			return
+		}
 	}
 }
 

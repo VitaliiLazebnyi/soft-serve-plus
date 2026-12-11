@@ -1563,7 +1563,9 @@ event and its push event, if a webhook subscribes to them. The `sender` and
 `pusher` are the account that pushed, as it was signed in; they are empty for
 an anonymous push or a key with no account. When too many events are waiting,
 a push's events are dropped and recorded as undelivered, so they can be
-redelivered.
+redelivered. They are recorded in the background, one push at a time and for
+at most 30 seconds each, so a push does not wait for it; if that backlog is
+itself full, the dropped events are only logged.
 
 One owner's repositories use at most 8 of the 32 background senders at once, so
 a user whose receivers stall cannot hold up other users' events. One push
