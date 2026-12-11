@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"slices"
@@ -808,7 +809,7 @@ func (s *server) serviceRPC(w http.ResponseWriter, r *http.Request, gr *gitReque
 			// inflate to gigabytes, so bound the inflated body too. The
 			// slack covers the commands and pkt-line framing around the
 			// pack, which git does not count.
-			reader = &limitedReader{r: gz, n: cfg.MaxPushSize + pushBodySlack}
+			reader = &limitedReader{r: gz, n: pushBodyLimit(cfg.MaxPushSize)}
 		}
 	}
 
@@ -1115,6 +1116,17 @@ func hdrNocache(w http.ResponseWriter) {
 // inflated body may have: the ref update commands and framing that git does
 // not count against receive.maxInputSize.
 const pushBodySlack = 1 << 20
+
+// pushBodyLimit returns how many inflated bytes a gzip push body may have for
+// a max_push_size of maxPush. The sum saturates rather than wrapping: a
+// negative limit makes every read fail, so a huge limit would reject every
+// push that is not refused for its size.
+func pushBodyLimit(maxPush int64) int64 {
+	if maxPush > math.MaxInt64-pushBodySlack {
+		return math.MaxInt64
+	}
+	return maxPush + pushBodySlack
+}
 
 // errPushTooLarge is the read error for a push body past its limit.
 var errPushTooLarge = errors.New("push is larger than max_push_size")

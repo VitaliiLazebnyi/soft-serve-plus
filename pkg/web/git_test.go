@@ -2454,3 +2454,35 @@ func TestLimitedReader(t *testing.T) {
 		t.Fatalf("at the limit: read %d bytes, error %v; want 10, nil", len(b), err)
 	}
 }
+
+// A max_push_size near the top of int64 must not wrap when the body
+// allowance is added to it: a negative allowance fails every gzip push.
+func TestPushBodyLimit(t *testing.T) {
+	t.Parallel()
+	if got, want := pushBodyLimit(5<<30), int64(5<<30)+pushBodySlack; got != want {
+		t.Fatalf("pushBodyLimit(5 GiB) = %d, want %d", got, want)
+	}
+	for _, maxPush := range []int64{math.MaxInt64, math.MaxInt64 - pushBodySlack + 1} {
+		if got := pushBodyLimit(maxPush); got != math.MaxInt64 {
+			t.Fatalf("pushBodyLimit(%d) = %d, want %d", maxPush, got, int64(math.MaxInt64))
+		}
+	}
+	// A gzip push body is read in full under the saturated limit, where the
+	// wrapped one failed the first read.
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write([]byte("0000")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := gzip.NewReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &limitedReader{r: zr, n: pushBodyLimit(math.MaxInt64)}
+	if b, err := io.ReadAll(r); err != nil || string(b) != "0000" {
+		t.Fatalf("read %q, error %v; want \"0000\", nil", b, err)
+	}
+}
