@@ -954,6 +954,48 @@ func TestMirrorPullDeprioritisesSlowMirrors(t *testing.T) {
 	}
 }
 
+// A fetch that writes nothing for stallTimeout is stopped and recorded as
+// failed long before the sync's own timeout, so a stalled git:// remote does
+// not hold a worker for the whole of it; one that keeps writing is not.
+func TestFetchMirrorStall(t *testing.T) {
+	t.Parallel()
+	_, cfg, be := newMirrorJobContext(t)
+	m := newTestMirrorPull(t, cfg, be, io.Discard)
+	m.stallTimeout = 100 * time.Millisecond
+
+	dir := t.TempDir()
+	m.runGit = func(ctx context.Context, _ string, _ []string, _ ...string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	start := time.Now()
+	err := m.fetchMirror(context.Background(), "m", dir, []string{"origin"}, nil)
+	if !errors.Is(err, errFetchStalled) {
+		t.Fatalf("stalled fetch: err = %v, want errFetchStalled", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("stalled fetch held the worker for %v", time.Since(start))
+	}
+
+	// A transfer that keeps writing outlives several stall periods.
+	m.runGit = func(ctx context.Context, dir string, _ []string, _ ...string) error {
+		for i := range 10 {
+			if err := os.WriteFile(filepath.Join(dir, "pack"), []byte(strings.Repeat("x", i+1)), 0o644); err != nil {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(60 * time.Millisecond):
+			}
+		}
+		return nil
+	}
+	if err := m.fetchMirror(context.Background(), "m", dir, []string{"origin"}, nil); err != nil {
+		t.Errorf("progressing fetch: err = %v, want nil", err)
+	}
+}
+
 // syncBuffer is a bytes.Buffer safe for concurrent use.
 type syncBuffer struct {
 	mu  sync.Mutex
