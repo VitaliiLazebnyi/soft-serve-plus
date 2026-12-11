@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -121,13 +122,20 @@ func TestServiceRPCFlushesWhileGitRuns(t *testing.T) { // serial: t.Setenv
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The write end stays open until the test ends: the wrapper may not have
+	// opened the fifo yet when the client has read its line, and Linux drops
+	// what a fifo holds once its last descriptor is closed, which would
+	// leave the wrapper waiting forever.
+	var releaseOnce sync.Once
 	release := func() {
-		f, err := os.OpenFile(fifo, os.O_RDWR, 0)
-		if err != nil {
-			return
-		}
-		_, _ = f.WriteString("go\n")
-		_ = f.Close()
+		releaseOnce.Do(func() {
+			f, err := os.OpenFile(fifo, os.O_RDWR, 0)
+			if err != nil {
+				return
+			}
+			_, _ = f.WriteString("go\n")
+			t.Cleanup(func() { _ = f.Close() })
+		})
 	}
 	t.Cleanup(release)
 
