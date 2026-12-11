@@ -1419,3 +1419,27 @@ func TestPostgresConfigDefaultConnectTimeout(t *testing.T) {
 		t.Errorf("ConnectTimeout with PGCONNECT_TIMEOUT=0 = %v, want 0", cfg.ConnectTimeout)
 	}
 }
+
+// A data source that does not parse is reported without any of its text:
+// lib/pq's errors quote the URL, or the piece of a key=value string after
+// the break, and either carries the password to stderr and the journal.
+func TestOpenPostgresParseErrorLeavesOutDSN(t *testing.T) {
+	for _, dsn := range []string{
+		"postgres://u:hunter2 pw@localhost/db",
+		"postgres://u:hunter2%zz@localhost/db",
+		"postgres://u:hunter2@localhost:notaport/db",
+		"host=localhost user=u password=hunter2 pw dbname=db",
+		"host=localhost user=u password='hunter2 pw",
+	} {
+		_, err := Open(context.Background(), "postgres", dsn, Options{})
+		if err == nil {
+			t.Fatalf("Open(%q) succeeded, want a parse error", dsn)
+		}
+		if !errors.Is(err, errPostgresDSN) {
+			t.Errorf("Open(%q) error = %v, want %v", dsn, err, errPostgresDSN)
+		}
+		if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "pw") {
+			t.Errorf("Open(%q) error %q contains part of the data source", dsn, err)
+		}
+	}
+}
