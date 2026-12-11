@@ -9,10 +9,13 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	sgit "github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
 	"github.com/charmbracelet/soft-serve/pkg/ui/styles"
+	"github.com/charmbracelet/soft-serve/pkg/ui/syntax"
+	"github.com/charmbracelet/soft-serve/pkg/ui/uitest"
 )
 
 // diffRepo creates the repository "diffs" and returns an admin context and
@@ -170,5 +173,44 @@ func TestRenderStatsBinary(t *testing.T) {
 	}
 	if !strings.Contains(lines[1], del) {
 		t.Errorf("text stat line = %q, want its - styled", lines[1])
+	}
+}
+
+// commit --color colours the diff within syntax.Highlight's bounds and
+// stops when the client goes: a diff over budget, or for a context that is
+// done, is printed plain instead of taking seconds of CPU.
+func TestRenderDiffBounded(t *testing.T) {
+	uitest.WaitIdle(t, syntax.Tokenising)
+	patch := "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n"
+	asked := false
+	open := func() <-chan time.Time { asked = true; return nil }
+
+	if out := renderDiff(t.Context(), patch, true, open); !asked || !strings.Contains(out, "\x1b[") {
+		t.Errorf("within budget: asked %v, output %q; want it coloured", asked, out)
+	}
+	if out := renderDiff(t.Context(), patch, false, open); out != patch {
+		t.Errorf("without color: got %q, want the patch as is", out)
+	}
+
+	spent := func() <-chan time.Time {
+		c := make(chan time.Time, 1)
+		c <- time.Now()
+		return c
+	}
+	uitest.WaitIdle(t, syntax.Tokenising)
+	// The budget is already spent, so the patch must be too big to finish
+	// tokenising before the budget is seen; a tiny one races it.
+	big := strings.Repeat("+a line of added text\n", 200_000)
+	if out := renderDiff(t.Context(), big, true, spent); strings.Contains(out, "\x1b[") || !strings.Contains(out, "+a line of added text") {
+		t.Errorf("over budget: output %q; want the plain patch", out)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	uitest.WaitIdle(t, syntax.Tokenising)
+	// A done context ends the budget; big is large enough that the
+	// tokenising does not finish first.
+	if out := renderDiff(ctx, big, true, nil); strings.Contains(out, "\x1b[") {
+		t.Errorf("canceled: the diff was coloured")
 	}
 }

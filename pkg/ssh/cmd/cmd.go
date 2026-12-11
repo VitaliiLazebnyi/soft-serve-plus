@@ -61,6 +61,8 @@ type Commands struct {
 	afterReceivePack func()
 	// blobBudget is blob --color's syntax.Budget, nil outside tests.
 	blobBudget syntax.Budget
+	// commitBudget is commit --color's syntax.Budget, nil outside tests.
+	commitBudget syntax.Budget
 }
 
 // New returns the Commands for a server with d.

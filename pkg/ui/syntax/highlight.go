@@ -4,6 +4,7 @@
 package syntax
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"slices"
@@ -34,6 +35,34 @@ const (
 // HighlightBudget, as in production. Tests give their own, so that what
 // they check does not depend on how fast the machine is.
 type Budget func() <-chan time.Time
+
+// WithContext returns a Budget that also ends when ctx is done, so that
+// highlighting stops once the client that asked for it has gone. The
+// returned stop must be called once the highlighting is over, to release
+// the goroutine that watches for the end. A nil b is HighlightBudget.
+func WithContext(ctx context.Context, b Budget) (_ Budget, stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	return func() <-chan time.Time {
+		var base <-chan time.Time
+		if b != nil {
+			base = b()
+		} else {
+			timer := time.NewTimer(HighlightBudget)
+			go func() { <-ctx.Done(); timer.Stop() }()
+			base = timer.C
+		}
+		end := make(chan time.Time, 1)
+		go func() {
+			select {
+			case t := <-base:
+				end <- t
+			case <-ctx.Done():
+				end <- time.Time{}
+			}
+		}()
+		return end
+	}, cancel
+}
 
 // newChromaStyle returns the chroma style for c, as glamour builds it for
 // its code blocks.
