@@ -42,6 +42,10 @@ type Backend struct {
 	// tracks them so shutdown can wait for them.
 	deliveries *deliveryQueue
 
+	// recorder records, in the background, the events dropped because the
+	// delivery queue was full, so a push does not wait for the writes.
+	recorder *recorder
+
 	// afterPushes counts the AfterPush calls in flight, so shutdown can wait
 	// for them before it closes the delivery queue and the database.
 	afterPushes afterPushGate
@@ -136,6 +140,7 @@ func New(cfg *config.Config, dbx *db.DB, st store.Store, logger *log.Logger) *Ba
 		logger: logger,
 
 		deliveries:       newDeliveryQueue(maxBackgroundDeliveries, maxQueuedDeliveries, logger),
+		recorder:         newRecorder(maxPendingRecordings, logger),
 		webhooks:         webhooks,
 		imports:          newImportTracker(),
 		pushCreatedRetry: pushCreatedDirRetry,

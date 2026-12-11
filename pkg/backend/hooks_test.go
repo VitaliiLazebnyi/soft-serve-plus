@@ -36,6 +36,17 @@ func (e whEnv) drainDeliveries(t *testing.T) {
 	}
 }
 
+// drainRecordings waits until no dropped event is waiting to be recorded.
+func (e whEnv) drainRecordings(t *testing.T) {
+	t.Helper()
+	_, idle := e.be.recorder.pending()
+	select {
+	case <-idle:
+	case <-time.After(time.Minute):
+		t.Fatal("timed out waiting for the dropped events to be recorded")
+	}
+}
+
 // pushPayload is the part of a push event payload the tests read.
 type pushPayload struct {
 	Sender webhook.User `json:"sender"`
@@ -220,7 +231,8 @@ func TestAfterPushQueueFullRecordsUndelivered(t *testing.T) {
 	}
 
 	e.be.AfterPush(e.ctx, e.repo, e.admin, []hooks.HookArg{{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/main"}})
-	// Recorded before AfterPush returns: the blockers still hold the queue.
+	// The blockers still hold the queue.
+	e.drainRecordings(t)
 	list, err := e.be.ListWebhookDeliveries(e.ctx, e.repo, id)
 	if err != nil {
 		t.Fatal(err)
@@ -245,6 +257,84 @@ func TestAfterPushQueueFullRecordsUndelivered(t *testing.T) {
 
 	close(release)
 	e.drainDeliveries(t)
+}
+
+// A push whose events are dropped does not wait for them to be recorded: the
+// recorder may be busy, and the push returns anyway. Once it is free, they
+// are recorded.
+func TestAfterPushQueueFullDoesNotWaitForRecording(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	id := e.seedHook(t, webhook.EventBranchTagCreate, webhook.EventPush)
+	commit := makeCommit(t, e.be.repoPath("repo"))
+	unblock := blockDeliveries(t, e, 0)
+	defer unblock()
+
+	release := make(chan struct{})
+	started := make(chan struct{})
+	if !e.be.recorder.submit(func() { close(started); <-release }) {
+		t.Fatal("e.be.recorder.submit() = false, want true")
+	}
+	<-started
+
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		e.be.AfterPush(e.ctx, e.repo, e.admin, []hooks.HookArg{{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/main"}})
+	}()
+	select {
+	case <-returned:
+	case <-time.After(30 * time.Second):
+		t.Fatal("AfterPush waited for the recorder")
+	}
+	list, err := e.be.ListWebhookDeliveries(e.ctx, e.repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(list); got != 0 {
+		t.Fatalf("len(list) = %v, want %v before the recorder is free", got, 0)
+	}
+
+	close(release)
+	e.drainRecordings(t)
+	list, err = e.be.ListWebhookDeliveries(e.ctx, e.repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(list); got != 2 {
+		t.Fatalf("len(list) = %v, want %v", got, 2)
+	}
+}
+
+// When the recorder is backed up too, a dropped push is logged and not
+// recorded, rather than queued without bound.
+func TestAfterPushQueueFullAndRecorderFullIsLogged(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	id := e.seedHook(t, webhook.EventPush)
+	commit := makeCommit(t, e.be.repoPath("repo"))
+	unblock := blockDeliveries(t, e, 0)
+	defer unblock()
+
+	e.be.recorder = newRecorder(1, e.be.logger)
+	release := make(chan struct{})
+	started := make(chan struct{})
+	e.be.recorder.submit(func() { close(started); <-release })
+	<-started
+
+	e.be.AfterPush(e.ctx, e.repo, e.admin, []hooks.HookArg{{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/main"}})
+	if !strings.Contains(e.logs.String(), "dropped and not recorded: too many recordings pending") {
+		t.Fatal("not true: strings.Contains(e.logs.String(), \"dropped and not recorded: too many recordings pending\")")
+	}
+	close(release)
+	e.drainRecordings(t)
+	list, err := e.be.ListWebhookDeliveries(e.ctx, e.repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(list); got != 0 {
+		t.Fatalf("len(list) = %v, want %v", got, 0)
+	}
 }
 
 // forEachPushEvent stops at the first ref once its context is done and says
