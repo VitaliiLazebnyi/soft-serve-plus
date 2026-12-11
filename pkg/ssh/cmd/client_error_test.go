@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"charm.land/log/v2"
 	"github.com/charmbracelet/soft-serve/pkg/backend"
 	"github.com/charmbracelet/soft-serve/pkg/db"
 	"github.com/charmbracelet/soft-serve/pkg/db/models"
@@ -24,9 +26,10 @@ func (failingTokenStore) GetAccessTokensByUserID(context.Context, db.Handler, in
 	return nil, errors.New("pq: SELECT access_tokens: relation is broken")
 }
 
-// A rename onto a name that is taken must not report the database's
-// duplicate key error, which would tell any user which names exist.
-func TestSetUsernameTakenIsServerFault(t *testing.T) {
+// A rename onto a name that is taken is the caller's mistake: it gets a
+// plain "already exists", not the database's duplicate key error and not
+// the generic server fault, and nothing is logged at error level.
+func TestSetUsernameTakenIsClientError(t *testing.T) {
 	t.Parallel()
 	ctx, be := newAuthTestContext(t)
 	ctx = withUser(t, ctx, be, "alice", false)
@@ -40,8 +43,8 @@ func TestSetUsernameTakenIsServerFault(t *testing.T) {
 	c.SetErr(&bytes.Buffer{})
 	c.SetArgs([]string{"bob"})
 	err := c.ExecuteContext(ctx)
-	if !errors.Is(err, proto.ErrServerFault) {
-		t.Fatalf("err = %v, want proto.ErrServerFault", err)
+	if !errors.Is(err, errAlreadyExists) {
+		t.Fatalf("err = %v, want errAlreadyExists", err)
 	}
 	if strings.Contains(err.Error(), "duplicate") {
 		t.Fatalf("err = %q names the database failure", err)
@@ -49,8 +52,12 @@ func TestSetUsernameTakenIsServerFault(t *testing.T) {
 
 	adminCtx := withUser(t, ctx, be, "root", true)
 	err = runUser(t, adminCtx, "set-username", "alice", "bob")
-	if !errors.Is(err, proto.ErrServerFault) {
-		t.Fatalf("user set-username: err = %v, want proto.ErrServerFault", err)
+	if !errors.Is(err, errAlreadyExists) {
+		t.Fatalf("user set-username: err = %v, want errAlreadyExists", err)
+	}
+	err = runUser(t, adminCtx, "create", "bob")
+	if !errors.Is(err, errAlreadyExists) {
+		t.Fatalf("user create: err = %v, want errAlreadyExists", err)
 	}
 }
 
@@ -90,4 +97,19 @@ func TestTokenListHidesStoreFailure(t *testing.T) {
 
 func backendWithStore(c *Commands, st store.Store) *backend.Backend {
 	return backend.New(c.cfg, c.db, st, c.logger)
+}
+
+// A duplicate key is not logged: it is not a fault of the server, and a
+// client must not be able to fill the error log with it.
+func TestClientErrorDuplicateKeyIsNotLogged(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	cmds := &Commands{logger: log.NewWithOptions(&logs, log.Options{Level: log.DebugLevel})}
+	err := cmds.clientError(context.Background(), "create user", fmt.Errorf("insert: %w", db.ErrDuplicateKey))
+	if !errors.Is(err, errAlreadyExists) {
+		t.Fatalf("err = %v, want errAlreadyExists", err)
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("logged %q, want nothing", logs.String())
+	}
 }
