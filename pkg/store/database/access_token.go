@@ -51,3 +51,24 @@ func (*Store) GetAccessTokenByToken(ctx context.Context, h db.Handler, token str
 	err := h.GetContext(ctx, &m, query, token)
 	return m, err
 }
+
+// LockAndCountAccessTokens implements store.Store.
+//
+// Postgres runs transactions in READ COMMITTED, where two transactions can
+// each insert a token and count without seeing the other's. Locking the user
+// row before the COUNT makes the second wait until the first commits, so its
+// COUNT sees the first one's token; FOR NO KEY UPDATE does not block the
+// key-share lock the token insert takes on the user. SQLite needs no lock
+// here: a write transaction holds the database's write lock until it ends.
+//
+// Expired tokens are not counted, since they can no longer be used.
+func (*Store) LockAndCountAccessTokens(ctx context.Context, h db.Handler, userID int64, now time.Time) (int, error) {
+	if h.DriverName() == "postgres" {
+		if _, err := h.ExecContext(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE;`, userID); err != nil {
+			return 0, err
+		}
+	}
+	var n int
+	err := h.GetContext(ctx, &n, h.Rebind(`SELECT COUNT(*) FROM access_tokens WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?);`), userID, now.UTC())
+	return n, err
+}

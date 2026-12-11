@@ -2,6 +2,7 @@ package proto
 
 import (
 	"errors"
+	"fmt"
 )
 
 var (
@@ -24,6 +25,9 @@ var (
 	// ErrRepoLimitReached is returned when creating a repository would take
 	// its creator past max_repos_per_user.
 	ErrRepoLimitReached = errors.New("repository limit reached")
+	// ErrTooManyTokens is returned when creating an access token would give
+	// a user more than MaxAccessTokensPerUser unexpired tokens.
+	ErrTooManyTokens = fmt.Errorf("a user can have at most %d unexpired access tokens; delete one first", MaxAccessTokensPerUser)
 	// ErrAnonymousPrivate is returned when an anonymous caller creates a
 	// repository without choosing its visibility while default_private is
 	// set. The repository would be private and owned by the default admin,
@@ -73,3 +77,8 @@ var (
 	// log; the client is told only that the change failed.
 	ErrServerFault = errors.New("the server could not complete the request; try again later")
 )
+
+// MaxAccessTokensPerUser is how many unexpired access tokens a user can
+// have. Every token is a credential that stays valid until it expires or is
+// deleted, and "token list" returns all of them, so the number is bounded.
+const MaxAccessTokensPerUser = 100
