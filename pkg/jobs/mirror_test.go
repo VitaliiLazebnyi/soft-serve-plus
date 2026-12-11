@@ -530,8 +530,8 @@ func TestFetchMirrorFetchesEveryRemote(t *testing.T) {
 		t.Fatalf("fetchMirror stopped without being cancelled: %v", err)
 	}
 	want := [][]string{
-		{"fetch", "--prune", "--progress", "--", "origin", "+refs/*:refs/*"},
-		{"fetch", "--prune", "--progress", "--", "backup", "+refs/*:refs/*"},
+		{"-c", "fetch.unpackLimit=1", "fetch", "--prune", "--progress", "--", "origin", "+refs/*:refs/*"},
+		{"-c", "fetch.unpackLimit=1", "fetch", "--prune", "--progress", "--", "backup", "+refs/*:refs/*"},
 	}
 	if !slices.EqualFunc(*calls, want, slices.Equal[[]string]) {
 		t.Fatalf("ran %v, want %v", *calls, want)
