@@ -271,6 +271,8 @@ func TestRepoGitDataSanitised(t *testing.T) {
 		{[]string{"commit", "hooks", "main"}, []string{"subject", "body", "eve", "go-comment", "end.txt"}},
 		{[]string{"commit", "--color", "hooks", "main"}, []string{"subject", "go-comment"}},
 		{[]string{"commit", "--color", "--patch", "hooks", "main"}, []string{"go-comment"}},
+		{[]string{"commit", "--patch", "hooks", "main"}, []string{"go-comment"}},
+		{[]string{"blob", "hooks", "main.go"}, []string{"go-comment"}},
 		{[]string{"blob", "--color", "hooks", "main.go"}, []string{"go-comment"}},
 		{[]string{"blob", "--linenumber", "hooks", "main.go"}, []string{"go-comment"}},
 	} {
@@ -287,16 +289,16 @@ func TestRepoGitDataSanitised(t *testing.T) {
 		}
 	}
 
-	// A plain patch and a plain blob are meant to be piped (git apply, a
-	// file) and stay byte for byte.
-	stdout, _, err := runRepoOutput(t, ownerCtx, "commit", "--patch", "hooks", "main")
+	// A raw patch and a raw blob are meant to be piped (git apply, a file)
+	// and stay byte for byte.
+	stdout, _, err := runRepoOutput(t, ownerCtx, "commit", "--patch", "--raw", "hooks", "main")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(stdout, "go-comment"+hostile) {
 		t.Fatal("not true: strings.Contains(stdout, \"go-comment\"+hostile)")
 	}
-	stdout, _, err = runRepoOutput(t, ownerCtx, "blob", "hooks", "main.go")
+	stdout, _, err = runRepoOutput(t, ownerCtx, "blob", "--raw", "hooks", "main.go")
 	if err != nil {
 		t.Fatal(err)
 	}

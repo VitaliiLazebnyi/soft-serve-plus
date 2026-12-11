@@ -116,7 +116,7 @@ func TestRepoCommitPatchApplies(t *testing.T) {
 	head := git("", "rev-parse", "HEAD")
 	git("", "push", "-q", "origin", "main")
 
-	patch, stderr, err := runRepoOutput(t, ctx, "commit", "--patch", "diffs", head)
+	patch, stderr, err := runRepoOutput(t, ctx, "commit", "--patch", "--raw", "diffs", head)
 	if err != nil {
 		t.Fatalf("commit --patch: %v: %s", err, stderr)
 	}

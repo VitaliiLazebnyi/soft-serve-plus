@@ -77,7 +77,7 @@ grep 'foo.png' tree.txt
 grep 'bar.png' tree.txt
 
 # cat blob
-soft repo blob repo1 README.md
+soft repo blob repo1 README.md --raw
 cmp stdout repo1/README.md
 
 # cat blob that doesn't exist

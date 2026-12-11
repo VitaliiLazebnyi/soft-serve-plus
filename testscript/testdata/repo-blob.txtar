@@ -18,6 +18,7 @@ git clone ssh://localhost:$SSH_PORT/repo1 repo1
 mkfile ./repo1/README.md '# Hello\n\nwelcome'
 mkfile ./repo1/main.go 'package main\nconst foo = 2\n'
 mkfile ./repo1/.hidden ''
+cp esc.txt ./repo1/esc.txt
 mkdir ./repo1/folder
 mkdir ./repo1/.folder
 mkfile ./repo1/folder/lib.c '//#include <stdio.h>'
@@ -28,8 +29,16 @@ git -C repo1 commit -m 'first'
 git -C repo1 push origin HEAD
 
 # print root blob
-soft repo blob repo1 README.md
+soft repo blob repo1 README.md --raw
 cmp stdout repo1/README.md
+
+# without --raw the output is sanitised and ends in a newline, so a file
+# with escape sequences cannot reach the client's terminal (no pty is
+# allocated here, as with `ssh host repo blob`)
+soft repo blob repo1 esc.txt
+stdout '^ab red\n$'
+soft repo blob repo1 esc.txt --raw
+cmp stdout repo1/esc.txt
 
 # print file blob with revision with line numbers; the tests set
 # SOFT_SERVE_NO_COLOR=1, so -c is accepted but prints no colors
@@ -85,3 +94,5 @@ stderr 'revision does not exist'
  1 │ package main\nconst foo = 2\n
 -- blob3.txt --
  1 │ //#include <stdio.h>
+-- esc.txt --
+a]0;tb [31mred[0m
