@@ -112,6 +112,10 @@ func (d *Backend) readable(ctx context.Context, name string, user proto.User, ad
 	ctx, done := d.accessLookup(ctx)
 	defer func() { err = done(err) }()
 	name = proto.SanitizeRepo(name)
+	// A name with a backslash is no repository's; see repoPathExists.
+	if strings.Contains(name, `\`) {
+		return nil, access.NoAccess, nil
+	}
 	r, collab, err := d.repositoryWithCollab(ctx, name, user)
 	if err != nil {
 		return nil, access.NoAccess, fmt.Errorf("look up repository %q: %w", name, err)
