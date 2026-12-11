@@ -2032,3 +2032,61 @@ func TestLFSMaxObjectSize(t *testing.T) {
 		})
 	}
 }
+
+// TestLFSKeylessDisabledAnswersAnonymousInJSON checks that an LFS request
+// from an anonymous caller, refused because allow-keyless is off, gets the
+// LFS JSON error like every other LFS refusal, and keeps the credentials
+// challenge that git-lfs reads. Plain text is for the git routes.
+func TestLFSKeylessDisabledAnswersAnonymousInJSON(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	ctx, be := env.ctx, env.be
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.CreateRepository(ctx, "public-repo", owner, proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := be.SetAllowKeyless(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+
+	router := env.gitRouter(t)
+	requests := []struct {
+		name, method, path, body string
+	}{
+		{
+			"batch download", http.MethodPost, "/public-repo.git/info/lfs/objects/batch",
+			`{"operation":"download","objects":[]}`,
+		},
+		{"lock list", http.MethodGet, "/public-repo.git/info/lfs/locks", ""},
+	}
+	for _, rq := range requests {
+		t.Run(rq.name, func(t *testing.T) {
+			t.Parallel()
+			req := httptest.NewRequestWithContext(ctx, rq.method, rq.path, strings.NewReader(rq.body))
+			req.Header.Set("Accept", lfs.MediaType)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("got status %d, want %d: %s", w.Code, http.StatusUnauthorized, w.Body.String())
+			}
+			if got := w.Header().Get("Content-Type"); got != lfs.MediaType {
+				t.Errorf("Content-Type = %q, want %q", got, lfs.MediaType)
+			}
+			if w.Header().Get("WWW-Authenticate") == "" || w.Header().Get("LFS-Authenticate") == "" {
+				t.Errorf("missing credentials challenge: WWW-Authenticate=%q LFS-Authenticate=%q",
+					w.Header().Get("WWW-Authenticate"), w.Header().Get("LFS-Authenticate"))
+			}
+			var body lfs.ErrorResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("body is not an LFS JSON error: %v: %q", err, w.Body.String())
+			}
+			if body.Message == "" {
+				t.Errorf("LFS error has no message: %q", w.Body.String())
+			}
+		})
+	}
+}
