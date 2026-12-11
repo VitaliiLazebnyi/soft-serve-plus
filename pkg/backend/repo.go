@@ -519,13 +519,16 @@ func (d *Backend) registerRepository(ctx context.Context, name string, user prot
 	if err != nil && built {
 		// A COMMIT whose answer was lost, as when the connection drops
 		// during it, can have committed. The row decides whether the
-		// directory belongs to it.
-		switch _, cerr := d.repoRowName(context.WithoutCancel(ctx), m.ID); {
-		case cerr == nil:
+		// directory belongs to it. It is ours only under our name: SQLite
+		// hands a rolled-back ID to the next insert, so another create may
+		// hold m.ID by now.
+		switch rowName, cerr := d.repoRowName(context.WithoutCancel(ctx), m.ID); {
+		case cerr == nil && rowName == name:
 			d.logger.Warn("repository creation committed although its transaction reported an error", "repo", name, "err", err)
 			err = nil
-		case errors.Is(cerr, db.ErrRecordNotFound):
-			// Rolled back: fall through to remove the directory.
+		case cerr == nil, errors.Is(cerr, db.ErrRecordNotFound):
+			// Rolled back, with the ID free or taken by another
+			// repository: fall through to remove the directory.
 		default:
 			d.logger.Error("repository creation failed and its outcome is unknown; leaving the directory, it is reported at start-up if it has no row",
 				"repo", name, "path", rp, "err", err, "lookup_err", cerr)
@@ -1036,9 +1039,11 @@ func (d *Backend) deleteRepoRow(ctx context.Context, name string, id int64, keep
 		// A COMMIT whose answer was lost, as when the connection drops
 		// during it, can have committed. The row decides: with it gone the
 		// repository is deleted and its files go too, rather than staying
-		// without a row and blocking the name.
-		switch _, cerr := d.repoRowName(context.WithoutCancel(ctx), repoID); {
-		case errors.Is(cerr, db.ErrRecordNotFound):
+		// without a row and blocking the name. A row under another name
+		// holds the ID since a create reused it, so the delete committed
+		// then too.
+		switch rowName, cerr := d.repoRowName(context.WithoutCancel(ctx), repoID); {
+		case errors.Is(cerr, db.ErrRecordNotFound), cerr == nil && rowName != name:
 			d.logger.Warn("repository deletion committed although its transaction reported an error", "repo", name, "err", err)
 			return repoID, nil
 		case cerr != nil:
