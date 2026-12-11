@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -140,8 +141,8 @@ func TestAfterPushQueuesEventsBehindTheRepositorysOthers(t *testing.T) {
 	commit := makeCommit(t, e.be.repoPath("repo"))
 
 	release := make(chan struct{})
-	if got := e.be.deliveries.enqueue(e.repo.ID(), func() { <-release }); got != enqueued {
-		t.Fatalf("e.be.deliveries.enqueue(e.repo.ID(), func() { <-release }) = %v, want %v", got, enqueued)
+	if got := e.be.deliveries.enqueue(0, e.repo.ID(), func() { <-release }); got != enqueued {
+		t.Fatalf("e.be.deliveries.enqueue(0, e.repo.ID(), func() { <-release }) = %v, want %v", got, enqueued)
 	}
 
 	e.be.AfterPush(e.ctx, e.repo, e.admin, []hooks.HookArg{{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/main"}})
@@ -173,8 +174,8 @@ func TestAfterPushQueuedBeforeShutdownIsSent(t *testing.T) {
 	commit := makeCommit(t, e.be.repoPath("repo"))
 
 	release := make(chan struct{})
-	if got := e.be.deliveries.enqueue(e.repo.ID(), func() { <-release }); got != enqueued {
-		t.Fatalf("e.be.deliveries.enqueue(e.repo.ID(), func() { <-release }) = %v, want %v", got, enqueued)
+	if got := e.be.deliveries.enqueue(0, e.repo.ID(), func() { <-release }); got != enqueued {
+		t.Fatalf("e.be.deliveries.enqueue(0, e.repo.ID(), func() { <-release }) = %v, want %v", got, enqueued)
 	}
 	e.be.AfterPush(e.ctx, e.repo, e.admin, []hooks.HookArg{{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/main"}})
 
@@ -210,12 +211,12 @@ func TestAfterPushQueueFullRecordsUndelivered(t *testing.T) {
 
 	release := make(chan struct{})
 	for range maxRepoDeliveries {
-		if got := e.be.deliveries.enqueue(e.repo.ID(), func() { <-release }); got != enqueued {
-			t.Fatalf("e.be.deliveries.enqueue(e.repo.ID(), func() { <-release }) = %v, want %v", got, enqueued)
+		if got := e.be.deliveries.enqueue(0, e.repo.ID(), func() { <-release }); got != enqueued {
+			t.Fatalf("e.be.deliveries.enqueue(0, e.repo.ID(), func() { <-release }) = %v, want %v", got, enqueued)
 		}
 	}
-	if got := e.be.deliveries.enqueue(e.repo.ID(), func() {}); got != enqueueRepoFull {
-		t.Fatalf("e.be.deliveries.enqueue(e.repo.ID(), func() {}) = %v, want %v", got, enqueueRepoFull)
+	if got := e.be.deliveries.enqueue(0, e.repo.ID(), func() {}); got != enqueueRepoFull {
+		t.Fatalf("e.be.deliveries.enqueue(0, e.repo.ID(), func() {}) = %v, want %v", got, enqueueRepoFull)
 	}
 
 	e.be.AfterPush(e.ctx, e.repo, e.admin, []hooks.HookArg{{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/main"}})
@@ -363,8 +364,8 @@ func TestAfterPushRepositoryGoneSendsNothing(t *testing.T) {
 	commit := makeCommit(t, e.be.repoPath("repo"))
 
 	release := make(chan struct{})
-	if got := e.be.deliveries.enqueue(e.repo.ID(), func() { <-release }); got != enqueued {
-		t.Fatalf("e.be.deliveries.enqueue(e.repo.ID(), func() { <-release }) = %v, want %v", got, enqueued)
+	if got := e.be.deliveries.enqueue(0, e.repo.ID(), func() { <-release }); got != enqueued {
+		t.Fatalf("e.be.deliveries.enqueue(0, e.repo.ID(), func() { <-release }) = %v, want %v", got, enqueued)
 	}
 	e.be.AfterPush(e.ctx, e.repo, e.admin, []hooks.HookArg{{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/main"}})
 	_, err := e.be.db.ExecContext(e.ctx, e.be.db.Rebind("DELETE FROM repos WHERE id = ?"), e.repo.ID())
@@ -636,5 +637,45 @@ func TestAfterPushAfterShutdownIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(e.logs.String(), "push work skipped: server is shutting down") {
 		t.Errorf("no line about the skipped push work in the log:\n%s", e.logs.String())
+	}
+}
+
+// One push does not keep a sender for every event of every ref: past
+// maxPushJobEvents the rest are recorded as failed deliveries instead of
+// sent, so a user's pushes cannot hold the senders for hours.
+func TestAfterPushRecordsEventsOverTheJobBudget(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	id := e.seedHook(t, webhook.EventPush)
+	commit := makeCommit(t, e.be.repoPath("repo"))
+
+	var refs []hooks.HookArg
+	for i := 0; i < maxPushJobEvents+3; i++ {
+		refs = append(refs, hooks.HookArg{OldSha: commit, NewSha: commit, RefName: fmt.Sprintf("refs/heads/b%d", i)})
+	}
+	e.be.AfterPush(e.ctx, e.repo, e.admin, refs)
+	e.drainDeliveries(t)
+
+	list, err := e.be.ListWebhookDeliveries(e.ctx, e.repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the newest 100 deliveries of a webhook are kept, and the ones
+	// over the budget are the newest.
+	if got, want := len(list), 100; got != want {
+		t.Fatalf("len(list) = %v, want %v", got, want)
+	}
+	over := 0
+	for _, d := range list {
+		full, err := e.be.WebhookDelivery(e.ctx, e.repo, id, d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if full.RequestError.String == errPushJobBudget.Error() {
+			over++
+		}
+	}
+	if got := over; got != 3 {
+		t.Fatalf("events over the budget = %v, want %v", got, 3)
 	}
 }
