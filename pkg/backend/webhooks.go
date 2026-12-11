@@ -546,8 +546,12 @@ func (d *Backend) sendAfterChange(ctx context.Context, ev webhook.EventPayload) 
 // drops its own events, and the others keep being sent.
 //
 // Nor can one owner's repositories: maxOwnerRunningDeliveries caps the senders
-// all of one owner's repositories use at once, so a user with many
-// repositories whose receivers stall still leaves senders for everyone else.
+// all of one owner's repositories use at once, and maxOwnerQueuedDeliveries
+// caps the events they hold in the queue, a quarter of it. Without the second
+// cap, 16 repositories at maxRepoDeliveries each would fill the queue, and a
+// user whose receivers stall would get everyone else's events dropped. So a
+// user with many repositories whose receivers stall still leaves senders and
+// queue room for everyone else.
 // A push is one delivery however many refs it carries, so
 // maxPushJobEvents and maxPushJobTime bound how much of a sender one push can
 // take (see sendPushEvents).
@@ -562,6 +566,7 @@ const (
 	maxQueuedDeliveries       = 1024
 	maxRepoRunningDeliveries  = 1
 	maxOwnerRunningDeliveries = 8
+	maxOwnerQueuedDeliveries  = maxQueuedDeliveries / 4
 	maxRepoDeliveries         = 64
 )
 
@@ -592,6 +597,10 @@ var errShuttingDown = errors.New("not sent: server was shutting down")
 // those it abandoned. It bounds the time shutdown adds to its delivery wait.
 const shutdownRecordTimeout = 10 * time.Second
 
+// errOwnerDeliveriesFull is recorded for an event that was dropped because its
+// repository's owner already had maxOwnerQueuedDeliveries events queued.
+var errOwnerDeliveriesFull = errors.New("not sent: too many webhook deliveries pending for this repository's owner")
+
 // errRepoDeliveriesFull is recorded for an event that was dropped because its
 // repository already had maxRepoDeliveries events queued or running.
 var errRepoDeliveriesFull = errors.New("not sent: too many webhook deliveries pending for this repository")
@@ -602,7 +611,7 @@ var errRepoDeliveriesFull = errors.New("not sent: too many webhook deliveries pe
 //
 // When every sender is busy, or the repository already uses its share of
 // them, the event waits in a bounded queue. When the queue, or the
-// repository's share of it, is full, the event is dropped: it is logged and,
+// repository's or its owner's share of it, is full, the event is dropped: it is logged and,
 // if record is set, recorded as a failed delivery so it can be redelivered.
 func (d *Backend) deliverAfterChange(ctx context.Context, hooks []models.Webhook, ev webhook.EventPayload, record bool) {
 	if len(hooks) == 0 {
@@ -644,6 +653,9 @@ func (d *Backend) deliverAfterChange(ctx context.Context, hooks []models.Webhook
 	case enqueueRepoFull:
 		d.logger.Error("webhook event dropped: repository has too many pending deliveries", "event", ev.Event(), "repo_id", ev.RepositoryID(), "pending", maxRepoDeliveries)
 		reason = errRepoDeliveriesFull
+	case enqueueOwnerFull:
+		d.logger.Error("webhook event dropped: owner has too many queued deliveries", "event", ev.Event(), "repo_id", ev.RepositoryID(), "owner_id", owner, "queued", maxOwnerQueuedDeliveries)
+		reason = errOwnerDeliveriesFull
 	}
 	if reason != nil && record {
 		d.recordDropped("webhook event", ev.RepositoryID(), func() {
@@ -774,6 +786,7 @@ const (
 	enqueued enqueueResult = iota
 	enqueueFull
 	enqueueRepoFull
+	enqueueOwnerFull
 	enqueueClosed
 )
 
@@ -782,7 +795,8 @@ const (
 // repository, and no repository has more than maxRepoRunning deliveries
 // running or more than maxRepo queued plus running. Each repository also
 // belongs to an owner, and the repositories of one owner together have no more
-// than maxOwnerRunning deliveries running; owner 0 is not limited. A queued
+// than maxOwnerRunning deliveries running or maxOwnerQueued waiting; owner 0 is
+// not limited. A queued
 // delivery held back by its owner's cap leaves its worker free for others, and
 // is taken when one of that owner's deliveries finishes. Queued deliveries are
 // taken from the repositories in turn, so one repository's backlog does not
@@ -797,6 +811,7 @@ type deliveryQueue struct {
 	maxPending      int
 	maxRepoRunning  int
 	maxOwnerRunning int
+	maxOwnerQueued  int
 	maxRepo         int
 	logger          *log.Logger
 
@@ -806,6 +821,7 @@ type deliveryQueue struct {
 	queued  int                       // waiting, over all repositories
 	repos   map[int64]*repoDeliveries // repositories with deliveries queued or running
 	owners  map[int64]int             // running deliveries per owner, without the unlimited owner 0
+	ownerQ  map[int64]int             // queued deliveries per owner, likewise
 	backlog []int64                   // repositories with queued deliveries, in turn order
 	count   int                       // queued plus running
 	idle    chan struct{}
@@ -824,10 +840,12 @@ func newDeliveryQueue(maxWorkers, maxPending int, logger *log.Logger) *deliveryQ
 		maxPending:      maxPending,
 		maxRepoRunning:  maxRepoRunningDeliveries,
 		maxOwnerRunning: maxOwnerRunningDeliveries,
+		maxOwnerQueued:  maxOwnerQueuedDeliveries,
 		maxRepo:         maxRepoDeliveries,
 		logger:          logger,
 		repos:           map[int64]*repoDeliveries{},
 		owners:          map[int64]int{},
+		ownerQ:          map[int64]int{},
 	}
 }
 
@@ -857,7 +875,12 @@ func (q *deliveryQueue) enqueue(owner, repoID int64, job func()) enqueueResult {
 		r.running++
 		q.ownerStart(r.owner)
 		go q.work(repoID, job)
+	case r.owner != 0 && q.ownerQ[r.owner] >= q.maxOwnerQueued:
+		return enqueueOwnerFull
 	case q.queued < q.maxPending:
+		if r.owner != 0 {
+			q.ownerQ[r.owner]++
+		}
 		if len(r.queued) == 0 {
 			q.backlog = append(q.backlog, repoID)
 		}
@@ -920,6 +943,7 @@ func (q *deliveryQueue) next() (int64, func(), bool) {
 		r.running++
 		q.ownerStart(r.owner)
 		q.queued--
+		q.ownerDequeue(r.owner, 1)
 		q.backlog = append(q.backlog[:i], q.backlog[i+1:]...)
 		if len(r.queued) > 0 {
 			q.backlog = append(q.backlog, repoID)
@@ -934,6 +958,16 @@ func (q *deliveryQueue) next() (int64, func(), bool) {
 func (q *deliveryQueue) ownerStart(owner int64) {
 	if owner != 0 {
 		q.owners[owner]++
+	}
+}
+
+// ownerDequeue counts n queued deliveries of owner as no longer queued. The
+// caller holds q.mu.
+func (q *deliveryQueue) ownerDequeue(owner int64, n int) {
+	if owner != 0 {
+		if q.ownerQ[owner] -= n; q.ownerQ[owner] <= 0 {
+			delete(q.ownerQ, owner)
+		}
 	}
 }
 
@@ -977,6 +1011,7 @@ func (q *deliveryQueue) drain() []func() {
 		r := q.repos[repoID]
 		jobs = append(jobs, r.queued...)
 		q.count -= len(r.queued)
+		q.ownerDequeue(r.owner, len(r.queued))
 		r.queued = nil
 		if r.running == 0 {
 			delete(q.repos, repoID)
