@@ -135,6 +135,51 @@ func TestWarnUnboundedTimeouts(t *testing.T) {
 	}
 }
 
+// A git idle_timeout below config.MinGitIdleTimeout, which an older
+// config.yaml keeps at 3, is warned about at startup. The default, 0 (no
+// timeout) and a disabled git daemon are not.
+func TestWarnShortGitIdleTimeout(t *testing.T) {
+	warnings := func(cfg *config.Config) string {
+		var buf bytes.Buffer
+		warnShortGitIdleTimeout(cfg, log.New(&buf))
+		return buf.String()
+	}
+
+	if got := warnings(config.DefaultConfig()); got != "" {
+		t.Fatalf("warnings(config.DefaultConfig()) = %q, want none", got)
+	}
+
+	for _, v := range []int{1, 3, config.MinGitIdleTimeout - 1} {
+		cfg := config.DefaultConfig()
+		cfg.Git.IdleTimeout = v
+		got := warnings(cfg)
+		if !strings.Contains(got, "WARN") || !strings.Contains(got, "git.idle_timeout") {
+			t.Fatalf("idle_timeout %d: warnings = %q, want a git.idle_timeout warning", v, got)
+		}
+		if !strings.Contains(got, fmt.Sprintf("value=%d", v)) {
+			t.Fatalf("idle_timeout %d: warnings = %q, want the value named", v, got)
+		}
+		if !strings.Contains(got, fmt.Sprintf("recommended=%d", config.MinGitIdleTimeout)) {
+			t.Fatalf("idle_timeout %d: warnings = %q, want the recommended value named", v, got)
+		}
+	}
+
+	for _, v := range []int{0, config.MinGitIdleTimeout, 600} {
+		cfg := config.DefaultConfig()
+		cfg.Git.IdleTimeout = v
+		if got := warnings(cfg); got != "" {
+			t.Fatalf("idle_timeout %d: warnings = %q, want none", v, got)
+		}
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Git.Enabled = false
+	cfg.Git.IdleTimeout = 3
+	if got := warnings(cfg); got != "" {
+		t.Fatalf("disabled git daemon: warnings = %q, want none", got)
+	}
+}
+
 func TestEnsureDefaultRepoDisabled(t *testing.T) {
 	ctx, cfg, be := setupTestBackend(t)
 

@@ -180,6 +180,7 @@ func newServer(ctx context.Context, cfg *config.Config, dbx *db.DB, st store.Sto
 
 	warnIfAnonAdminAccess(ctx, be, logger)
 	warnUnboundedTimeouts(cfg, logger)
+	warnShortGitIdleTimeout(cfg, logger)
 
 	// The backend decides this on its own; surface it once at startup so the
 	// operator does not learn about it from the first failed import.
@@ -249,6 +250,19 @@ func warnUnboundedTimeouts(cfg *config.Config, logger *log.Logger) {
 		logger.Warn("no total time limit on connections; a non-zero value is recommended",
 			"setting", name, "recommended", config.DefaultMaxTimeout)
 	}
+}
+
+// warnShortGitIdleTimeout warns when the enabled git daemon's idle_timeout
+// is above 0 but below config.MinGitIdleTimeout, which closes ordinary
+// fetches mid-request. A config.yaml written by an older version keeps the 3
+// it had, and the file is never rewritten, so the operator is told here.
+// 0 means no timeout and is not warned about.
+func warnShortGitIdleTimeout(cfg *config.Config, logger *log.Logger) {
+	if !cfg.Git.Enabled || cfg.Git.IdleTimeout <= 0 || cfg.Git.IdleTimeout >= config.MinGitIdleTimeout {
+		return
+	}
+	logger.Warn("git idle timeout is too short for ordinary fetches; a higher value is recommended",
+		"setting", "git.idle_timeout", "value", cfg.Git.IdleTimeout, "recommended", config.MinGitIdleTimeout)
 }
 
 // ensureDefaultRepo creates the repo named by cfg.DefaultRepo if it does not
