@@ -48,6 +48,8 @@ type Commands struct {
 	store  store.Store
 	tokens *jwk.Signer
 	logger *log.Logger
+	// gitProcs caps the git services running at once.
+	gitProcs *gitLimiter
 
 	// afterGate, when a test sets it, runs once gateRepo has let a command
 	// through, before the command acts.
@@ -84,6 +86,8 @@ func New(d Deps) (*Commands, error) {
 		store:  d.Store,
 		tokens: d.Tokens,
 		logger: logger,
+
+		gitProcs: newGitLimiter(d.Config.SSH.MaxGitProcesses, d.Config.SSH.MaxGitProcessesPerIP),
 	}, nil
 }
 
