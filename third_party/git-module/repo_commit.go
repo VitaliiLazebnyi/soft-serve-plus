@@ -123,7 +123,16 @@ func (r *Repository) CatFileCommit(rev string, opts ...CatFileCommitOptions) (*C
 		return cache.(*Commit), nil
 	}
 
-	commitID, err := r.RevParse(rev, RevParseOptions{Timeout: opt.Timeout}) //nolint
+	commitID, err := r.RevParse(rev, RevParseOptions{
+		Timeout: opt.Timeout,
+		// Only the context, environment and timeout apply to rev-parse; Args
+		// are meant for cat-file.
+		CommandOptions: CommandOptions{
+			Envs:    opt.Envs,
+			Timeout: opt.CommandOptions.Timeout,
+			Context: opt.Context,
+		},
+	}) //nolint
 	if err != nil {
 		return nil, err
 	}
