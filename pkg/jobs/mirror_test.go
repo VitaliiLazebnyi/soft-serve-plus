@@ -1142,6 +1142,7 @@ func TestMirrorPullReportsSSHLFSEndpoint(t *testing.T) {
 			runGit(t, dir, "config", "lfs.url", endpoint)
 
 			m.runGit = func(context.Context, string, []string, ...string) error { return nil }
+			m.remoteHead = nil
 
 			m.Run(ctx)
 
@@ -1608,5 +1609,67 @@ func TestValidateMirrorRemotesIgnoresAccountConfig(t *testing.T) {
 	}
 	if len(remotes.validated) != 1 {
 		t.Fatalf("validated = %d remotes, want 1", len(remotes.validated))
+	}
+}
+
+// A mirror's HEAD follows the remote's: after the upstream renames its
+// default branch, the sync points HEAD at the new one rather than leave it
+// dangling.
+func TestSyncMirrorFollowsRemoteHead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	upstream := filepath.Join(dir, "upstream.git")
+	runGit(t, dir, "init", "--bare", upstream)
+	runGit(t, upstream, "symbolic-ref", "HEAD", "refs/heads/master")
+	commit := runGit(t, upstream, "commit-tree", "-m", "first", runGit(t, upstream, "mktree"))
+	runGit(t, upstream, "update-ref", "refs/heads/master", commit)
+
+	mirror := filepath.Join(dir, "mirror.git")
+	runGit(t, dir, "init", "--bare", mirror)
+	runGit(t, mirror, "symbolic-ref", "HEAD", "refs/heads/master")
+	runGit(t, mirror, "remote", "add", "--mirror=fetch", "origin", upstream)
+
+	m := &MirrorPull{
+		logger:     log.New(io.Discard),
+		runGit:     backend.RunRemoteGit,
+		remoteHead: remoteHead,
+	}
+	sync := func() {
+		t.Helper()
+		if err := m.syncMirror(t.Context(), mirror, []string{"origin"}, nil); err != nil {
+			t.Fatalf("syncMirror() error = %v", err)
+		}
+	}
+	head := func() string { return runGit(t, mirror, "symbolic-ref", "HEAD") }
+
+	sync()
+	if got := head(); got != "refs/heads/master" {
+		t.Fatalf("HEAD = %q after the first sync, want refs/heads/master", got)
+	}
+
+	// The upstream renames master to main.
+	runGit(t, upstream, "update-ref", "refs/heads/main", commit)
+	runGit(t, upstream, "symbolic-ref", "HEAD", "refs/heads/main")
+	runGit(t, upstream, "update-ref", "-d", "refs/heads/master")
+
+	sync()
+	if got := head(); got != "refs/heads/main" {
+		t.Fatalf("HEAD = %q after the rename, want refs/heads/main", got)
+	}
+	runGit(t, mirror, "rev-parse", "--verify", "HEAD^{commit}")
+}
+
+func TestParseRemoteHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, out, want string }{
+		{"branch", "ref: refs/heads/main\tHEAD\nabc\tHEAD\n", "refs/heads/main"},
+		{"detached", "abc\tHEAD\n", ""},
+		{"empty", "", ""},
+		{"not a branch", "ref: refs/tags/v1\tHEAD\n", ""},
+	} {
+		if got := parseRemoteHead(tc.out); got != tc.want {
+			t.Errorf("%s: parseRemoteHead() = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

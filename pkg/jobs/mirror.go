@@ -155,7 +155,65 @@ func (m *MirrorPull) syncMirror(ctx context.Context, path string, names []string
 			errs = append(errs, fmt.Errorf("fetching remote %q: %w", name, err))
 		}
 	}
+	if len(errs) == 0 && len(names) > 0 && ctx.Err() == nil {
+		m.followRemoteHead(ctx, path, names[0], env)
+	}
 	return errors.Join(errs...)
+}
+
+// followRemoteHead points the mirror's HEAD at the branch the remote's HEAD
+// names. The fetch brings every branch over, but HEAD is not a ref it
+// carries, so without this a mirror keeps the default branch it was
+// imported with: when the upstream renames master to main, HEAD dangles and
+// the mirror shows no default branch to clone or browse.
+//
+// Only the first remote is asked, as the default branch of a mirror with
+// several is not defined by any one of them. A remote that does not report
+// a branch (a detached HEAD, an empty repository), or one that fails to
+// answer, leaves HEAD as it is: the branches are already synced, so this is
+// logged and not made a failed sync.
+func (m *MirrorPull) followRemoteHead(ctx context.Context, path, remote string, env []string) {
+	if m.remoteHead == nil {
+		return
+	}
+	ref, err := m.remoteHead(ctx, path, env, remote)
+	if err != nil {
+		if ctx.Err() == nil {
+			m.logger.Warn("could not read the default branch of the remote", "remote", remote, "err", err, "path", path)
+		}
+		return
+	}
+	if ref == "" {
+		return
+	}
+	if err := m.runGit(ctx, path, env, "symbolic-ref", "HEAD", ref); err != nil && ctx.Err() == nil {
+		m.logger.Warn("could not point HEAD at the default branch of the remote", "remote", remote, "ref", ref, "err", err, "path", path)
+	}
+}
+
+// remoteHead is the default MirrorPull.remoteHead.
+func remoteHead(ctx context.Context, dir string, env []string, remote string) (string, error) {
+	out, err := backend.RunRemoteGitOutput(ctx, dir, env, "ls-remote", "--symref", "--", remote, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return parseRemoteHead(out), nil
+}
+
+// parseRemoteHead returns the branch, as refs/heads/..., that the output of
+// git ls-remote --symref HEAD says HEAD points at, or "" when it says none.
+func parseRemoteHead(out string) string {
+	for line := range strings.SplitSeq(out, "\n") {
+		rest, ok := strings.CutPrefix(line, "ref: ")
+		if !ok {
+			continue
+		}
+		ref, name, _ := strings.Cut(rest, "\t")
+		if name == "HEAD" && strings.HasPrefix(ref, "refs/heads/") {
+			return ref
+		}
+	}
+	return ""
 }
 
 // MirrorPull is the mirror-pull job: it fetches every pull mirror from its
@@ -198,6 +256,12 @@ type MirrorPull struct {
 	// too. It stops git with SIGTERM once ctx is done, at shutdown or
 	// when the sync runs out of time, and caps the output it keeps.
 	runGit func(ctx context.Context, dir string, env []string, args ...string) error
+
+	// remoteHead returns the branch the remote's HEAD points at, as
+	// refs/heads/..., or "" when it points at none. nil leaves HEAD alone.
+	// It runs ls-remote through backend.RunRemoteGitOutput, so it has the
+	// isolated environment and the pinned address of a fetch.
+	remoteHead func(ctx context.Context, dir string, env []string, remote string) (string, error)
 
 	// syncLFS stores the LFS objects a mirror sync fetched pointers to:
 	// Backend.SyncRepoLFSObjects.
@@ -254,7 +318,8 @@ func NewMirrorPull(cfg *config.Config, be *backend.Backend, logger *log.Logger) 
 		runGit: func(ctx context.Context, dir string, env []string, args ...string) error {
 			return backend.RunRemoteGitLimited(ctx, dir, env, dir, maxSize, args...)
 		},
-		syncLFS: be.SyncRepoLFSObjects,
+		remoteHead: remoteHead,
+		syncLFS:    be.SyncRepoLFSObjects,
 
 		recordSync:    be.RecordMirrorSync,
 		recordTimeout: mirrorRecordTimeout,
