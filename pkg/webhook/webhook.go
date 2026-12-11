@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -370,12 +372,11 @@ func sign(secret, content string) string {
 // deliveries table, and a transport error or a non-2xx response is returned
 // so the caller can log it.
 //
-// When retry is set (it needs record), an attempt that fails with a transport
-// error or a 5xx status is sent again after the next of retryDelays, as long
-// as that stays within retryWindow of the first attempt. Every attempt is
-// recorded as its own delivery, and all carry the GUID of the first, so a
-// receiver can tell that they are one event. A 4xx is not retried: the
-// receiver understood and refused the request. A retry holds the sender, so
+// When retry is set (it needs record), an attempt that failed in a way that
+// may pass (see retryable) is sent again after the next of retryDelays, as
+// long as that stays within retryWindow of the first attempt. Every attempt
+// is recorded as its own delivery, and all carry the GUID of the first, so a
+// receiver can tell that they are one event. A retry holds the sender, so
 // the limit is small and a send that took long is not retried (see
 // defaultRetryWindow).
 func (s *Sender) send(ctx context.Context, w models.Webhook, event Event, ct ContentType, body []byte, guid uuid.UUID, record, retry bool) error {
@@ -399,7 +400,7 @@ func (s *Sender) send(ctx context.Context, w models.Webhook, event Event, ct Con
 		}
 
 		recErr := s.recordDelivery(ctx, w, event, req, reqErr, resStatus, resHeaders, resBody)
-		if !retry || recErr != nil || attempt >= len(s.retryDelays) || (reqErr == nil && resStatus < 500) {
+		if !retry || recErr != nil || attempt >= len(s.retryDelays) || !retryable(reqErr, resStatus) {
 			return recErr
 		}
 		delay := s.retryDelays[attempt]
@@ -415,6 +416,42 @@ func (s *Sender) send(ctx context.Context, w models.Webhook, event Event, ct Con
 		case <-time.After(delay):
 		}
 	}
+}
+
+// retryable reports whether an attempt that ended with reqErr and resStatus
+// (0 when no response came) is worth sending again.
+//
+// Once the receiver has answered with a 2xx status line it has accepted the
+// event, so it is never sent again, even if reading the rest of the response
+// failed. A 5xx or 429 answer is the receiver (or a proxy) saying it cannot
+// take the event now, and is retried; any other status is its decision and is
+// not. Without a response, only a failure that may pass is retried: a refused
+// or timed-out connection, a reset, a failed DNS lookup. What a retry cannot
+// change is not: an address the SSRF check refuses, a URL or scheme that is
+// not valid, and a TLS certificate that does not verify, which would give the
+// same result and, for a refusal, only record more failed deliveries.
+func retryable(reqErr error, resStatus int) bool {
+	if resStatus != 0 {
+		return resStatus >= 500 || resStatus == http.StatusTooManyRequests
+	}
+	if reqErr == nil {
+		return false
+	}
+	if errors.Is(reqErr, ssrf.ErrPrivateIP) || errors.Is(reqErr, ssrf.ErrInvalidURL) ||
+		errors.Is(reqErr, ssrf.ErrInvalidScheme) || errors.Is(reqErr, context.Canceled) {
+		return false
+	}
+	var (
+		unknownAuthority x509.UnknownAuthorityError
+		invalidCert      x509.CertificateInvalidError
+		hostname         x509.HostnameError
+		verification     *tls.CertificateVerificationError
+	)
+	if errors.As(reqErr, &unknownAuthority) || errors.As(reqErr, &invalidCert) ||
+		errors.As(reqErr, &hostname) || errors.As(reqErr, &verification) {
+		return false
+	}
+	return true
 }
 
 // attempt sends one request to w and returns it with what came back. err is
