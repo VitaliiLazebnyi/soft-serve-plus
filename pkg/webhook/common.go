@@ -37,6 +37,11 @@ func (c Common) RepositoryID() int64 {
 	return c.Repository.ID
 }
 
+// OwnerID returns the ID of the repository's owner.
+func (c Common) OwnerID() int64 {
+	return c.Repository.Owner.ID
+}
+
 // User represents a user in an event.
 type User struct {
 	// ID is the owner ID.

@@ -1565,6 +1565,11 @@ an anonymous push or a key with no account. When too many events are waiting,
 a push's events are dropped and recorded as undelivered, so they can be
 redelivered.
 
+One owner's repositories use at most 8 of the 32 background senders at once, so
+a user whose receivers stall cannot hold up other users' events. One push
+sends at most 100 events and for at most 5 minutes; the rest of its events are
+recorded as undelivered, so they can be redelivered.
+
 A push event lists at most the 20 newest pushed commits. To keep its payload
 small, a commit message is cut to 4 KiB (ending in `[message truncated by Soft
 Serve]`), a title to 1 KiB and an author or committer name or email to 256
