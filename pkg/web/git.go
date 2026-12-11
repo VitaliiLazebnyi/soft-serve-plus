@@ -862,7 +862,7 @@ func (s *server) serviceRPC(w http.ResponseWriter, r *http.Request, gr *gitReque
 	// which could cancel the context of this and later requests on it.
 	cmd.Stdin = reader
 	cmd.JoinStdin = true
-	cmd.Stdout = w
+	cmd.Stdout = newFlushWriter(w)
 
 	err := s.runService(ctx, service, cmd)
 	if service == gitserve.ReceivePackService {
@@ -888,6 +888,35 @@ func (s *server) serviceRPC(w http.ResponseWriter, r *http.Request, gr *gitReque
 		return
 	}
 }
+
+// flushWriter flushes the response after each write. Git's progress and
+// keepalive packets are small, and would otherwise sit in the server's
+// buffer for the whole run, so a proxy's read timeout or the client's
+// low-speed limit ends a long clone. The service copies git's output in
+// chunks of whatever the pipe held, not a few hundred bytes at a time, so
+// this does not bring back the cost of flushing every small read.
+type flushWriter struct {
+	w  io.Writer
+	rc *http.ResponseController
+}
+
+func newFlushWriter(w http.ResponseWriter) *flushWriter {
+	return &flushWriter{w: w, rc: http.NewResponseController(w)}
+}
+
+// Write implements io.Writer.
+func (f *flushWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if err == nil && n > 0 {
+		// A response that cannot flush is still written; a failed
+		// connection shows in the next write.
+		_ = f.rc.Flush()
+	}
+	return n, err
+}
+
+// Flush lets the service flush once git has exited.
+func (f *flushWriter) Flush() { _ = f.rc.Flush() }
 
 // newPushRefs returns the file a push's post-receive hook writes its refs
 // to, or nil, after logging why, when it cannot be created: the push then
