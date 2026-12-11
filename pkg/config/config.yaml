@@ -86,7 +86,7 @@ ssh:
   # The signature algorithms the SSH server accepts for client public key
   # authentication. When empty, the server accepts every algorithm
   # golang.org/x/crypto/ssh considers secure, which leaves out the SHA-1 based
-  # ssh-rsa and ssh-dss. (The key exchanges, ciphers and MACs are always the
+  # ssh-rsa (DSA, ssh-dss, is not supported at all). (The key exchanges, ciphers and MACs are always the
   # ones x/crypto considers secure, without hmac-sha1.) RSA keys still work through rsa-sha2-256 and
   # rsa-sha2-512, which OpenSSH 7.2 and later use. Names x/crypto does not
   # implement are rejected at startup. A list replaces the default, so to let
