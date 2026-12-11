@@ -789,6 +789,16 @@ func (c *Config) readEnv() error {
 
 	if err := env.ParseWithOptions(c, env.Options{
 		Prefix: "SOFT_SERVE_",
+		// The env package reads an int as 32-bit on every platform, so a
+		// timeout or limit above MaxInt32 that the file accepts would be
+		// refused from the environment. Read it at the platform's int
+		// width, as the YAML decoder does.
+		FuncMap: map[reflect.Type]env.ParserFunc{
+			reflect.TypeFor[int](): func(v string) (any, error) {
+				i, err := strconv.ParseInt(v, 10, strconv.IntSize)
+				return int(i), err
+			},
+		},
 	}); err != nil {
 		return fmt.Errorf("parse environment variables: %w", err)
 	}
