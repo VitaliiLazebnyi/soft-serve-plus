@@ -172,20 +172,32 @@ func (d *Backend) queuePushEvents(ctx context.Context, repo proto.Repository, us
 	}
 	if reason != nil {
 		// As for other events, a dropped event is recorded so it can be
-		// redelivered. ctx bounds the time spent building them, in the
-		// request path; the refs left when it runs out are logged.
-		done := d.forEachPushEvent(ctx, repo, user, refs, subs, func(whs []models.Webhook, ev webhook.EventPayload) bool {
-			if ctx.Err() != nil {
-				return false
-			}
-			if err := d.webhooks.RecordUndelivered(bg, whs, ev, reason); err != nil {
-				d.logger.Error("dropped webhook event not recorded", "event", ev.Event(), "repo_id", ev.RepositoryID(), "err", err)
-			}
-			return true
+		// redelivered. Building and recording them is left to the
+		// recorder, with a time limit for the whole push, so the push
+		// does not wait for it, however many refs and hooks it has.
+		d.recordDropped("push webhook events", repo.ID(), func() {
+			d.recordDroppedPush(bg, repo, user, refs, subs, reason)
 		})
-		if left := len(refs) - done; left > 0 {
-			d.logger.Error("dropped push webhook events not recorded: out of time", "repo_id", repo.ID(), "refs", len(refs), "refs_not_recorded", left, "err", ctx.Err())
+	}
+}
+
+// recordDroppedPush records the events of a push that was dropped for reason,
+// building each just before it is recorded. It stops after maxRecordJobTime,
+// and logs the refs it left.
+func (d *Backend) recordDroppedPush(bg context.Context, repo proto.Repository, user proto.User, refs []hooks.HookArg, subs pushSubscribers, reason error) {
+	ctx, cancel := context.WithTimeout(bg, maxRecordJobTime)
+	defer cancel()
+	done := d.forEachPushEvent(ctx, repo, user, refs, subs, func(whs []models.Webhook, ev webhook.EventPayload) bool {
+		if ctx.Err() != nil {
+			return false
 		}
+		if err := d.webhooks.RecordUndelivered(ctx, whs, ev, reason); err != nil {
+			d.logger.Error("dropped webhook event not recorded", "event", ev.Event(), "repo_id", ev.RepositoryID(), "err", err)
+		}
+		return true
+	})
+	if left := len(refs) - done; left > 0 {
+		d.logger.Error("dropped push webhook events not recorded: out of time", "repo_id", repo.ID(), "refs", len(refs), "refs_not_recorded", left, "err", ctx.Err())
 	}
 }
 
