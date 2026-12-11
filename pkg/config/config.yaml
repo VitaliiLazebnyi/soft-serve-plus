@@ -193,7 +193,9 @@ http:
 
   # The public URL of the HTTP server.
   # This is the address that will be used to clone repositories.
-  # Make sure to use https:// if you are using TLS.
+  # Make sure to use https:// if you are using TLS. The server logs a
+  # warning at startup when TLS is set and this is http:// on the listen
+  # address.
   public_url: "http://localhost:23232"
 
   # The maximum number of seconds a request can take. The idle timeout is
