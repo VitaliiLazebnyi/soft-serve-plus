@@ -4858,6 +4858,31 @@ func TestCreateRepositoryCommitFailedRemovesDirectory(t *testing.T) {
 	}
 }
 
+// SQLite hands the ID of a rolled-back insert to the next one. When another
+// repository holds the ID after a failed create, the row is not ours: the
+// create failed and its directory goes, rather than the create reporting
+// success with the other repository's ID.
+func TestCreateRepositoryCommitFailedIDReusedRemovesDirectory(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+	be.registerTxDone = func(error) error {
+		// Another create took the rolled-back ID: the row under it has
+		// another name.
+		if _, err := be.db.ExecContext(ctx, `UPDATE repos SET name = 'other' WHERE name = 'new'`); err != nil {
+			t.Error(err)
+		}
+		return errors.New("driver: bad connection")
+	}
+
+	if _, err := be.CreateRepository(ctx, "new", defaultAdmin(t, be), proto.RepositoryOptions{}); err == nil {
+		t.Fatal("create succeeded although the row under its ID is another repository's")
+	}
+	if _, err := os.Lstat(be.repoPath("new")); !os.IsNotExist(err) {
+		t.Fatalf("directory left without a row: %v", err)
+	}
+}
+
 // When the outcome of a create cannot be read, the directory stays, as it
 // may have a row.
 func TestCreateRepositoryCommitOutcomeUnknownLeavesDirectory(t *testing.T) {
@@ -4885,6 +4910,40 @@ func TestDeleteRepositoryCommitOutcomeLostRemovesDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	be.deleteTxDone = lostCommit
+
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(be.repoPath("old")); !os.IsNotExist(err) {
+		t.Fatalf("directory left without a row: %v", err)
+	}
+}
+
+// A delete that committed frees its ID, which another create may take
+// before the delete looks: a row under another name is not the deleted one,
+// so the delete succeeded and its directory goes.
+func TestDeleteRepositoryCommitOutcomeLostIDReusedRemovesDirectory(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+	if _, err := be.CreateRepository(ctx, "old", defaultAdmin(t, be), proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var row struct {
+		ID     int64 `db:"id"`
+		UserID int64 `db:"user_id"`
+	}
+	if err := be.db.GetContext(ctx, &row, `SELECT id, user_id FROM repos WHERE name = 'old'`); err != nil {
+		t.Fatal(err)
+	}
+	be.deleteTxDone = func(err error) error {
+		// The delete committed and another create took its ID.
+		if _, err := be.db.ExecContext(ctx, `INSERT INTO repos (id, name, project_name, description, private, mirror, hidden, user_id, updated_at)
+			VALUES (?, 'other', '', '', false, false, false, ?, CURRENT_TIMESTAMP)`, row.ID, row.UserID); err != nil {
+			t.Error(err)
+		}
+		return lostCommit(err)
+	}
 
 	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "old"); err != nil {
 		t.Fatal(err)
