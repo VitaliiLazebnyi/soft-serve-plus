@@ -372,10 +372,17 @@ func (r *Repository) CommitsByPage(ref *Reference, page, size int) (Commits, err
 // SymbolicRef returns or updates the symbolic reference for the given name.
 // Both name and ref can be empty.
 func (r *Repository) SymbolicRef(name string, ref string) (string, error) {
+	opts := r.writeOptions(r.ctx)
+	if ref != "" {
+		// Setting the ref writes HEAD under a lock file, like the ref and
+		// config writes, so it finishes once started. A git killed mid-write
+		// would leave HEAD.lock behind. See writeContext.
+		opts = r.writeOptions(r.writeContext())
+	}
 	return r.gm.SymbolicRef(git.SymbolicRefOptions{
 		Name:           name,
 		Ref:            ref,
-		CommandOptions: r.writeOptions(r.ctx),
+		CommandOptions: opts,
 	})
 }
 

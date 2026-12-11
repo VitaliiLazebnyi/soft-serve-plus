@@ -51,12 +51,14 @@ func TestTags(t *testing.T) {
 	}
 }
 
-// A deletion and a config write finish once started, whatever happens to
-// the repository's context: here it is done before they start.
+// A deletion, a config write and a HEAD update finish once started,
+// whatever happens to the repository's context: here it is done before they
+// start.
 func TestWritesFinishAfterCancel(t *testing.T) {
 	t.Parallel()
 	repo, _ := setupTestRepo(t)
 	runDatedGit(t, repo.Path, "2020-01-02T00:00:00Z", "branch", "doomed")
+	runDatedGit(t, repo.Path, "2020-01-02T00:00:00Z", "branch", "moved")
 	runDatedGit(t, repo.Path, "2020-01-02T00:00:00Z", "tag", "gone")
 	ctx, cancel := context.WithCancel(t.Context())
 	r, err := Open(ctx, repo.Path)
@@ -70,6 +72,9 @@ func TestWritesFinishAfterCancel(t *testing.T) {
 
 	if _, err := r.Branches(); err == nil {
 		t.Fatal("a read under the cancelled context succeeded")
+	}
+	if _, err := r.SymbolicRef("HEAD", RefsHeads+"moved"); err != nil {
+		t.Errorf("SymbolicRef set after cancel: %v", err)
 	}
 	if err := r.DeleteBranch("doomed"); err != nil {
 		t.Errorf("DeleteBranch after cancel: %v", err)
@@ -87,6 +92,9 @@ func TestWritesFinishAfterCancel(t *testing.T) {
 	live, err := Open(t.Context(), repo.Path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if head, err := live.SymbolicRef("HEAD", ""); err != nil || head != RefsHeads+"moved" {
+		t.Errorf("HEAD = %q, %v; want %s", head, err, RefsHeads+"moved")
 	}
 	if branches, err := live.Branches(); err != nil || slices.Contains(branches, "doomed") {
 		t.Errorf("branches = %q, %v; want doomed deleted", branches, err)
@@ -129,6 +137,7 @@ func TestRefReadsUnderContext(t *testing.T) {
 		"LatestCommitTime": func() error { _, err := r.LatestCommitTime(); return err },
 		"StashList":        func() error { _, err := r.StashList(); return err },
 		"ConfigGet":        func() error { _, _, err := r.ConfigGet("core.bare"); return err },
+		"SymbolicRef":      func() error { _, err := r.SymbolicRef("HEAD", ""); return err },
 	} {
 		if err := fn(); err == nil {
 			t.Errorf("%s under a cancelled context succeeded", name)
