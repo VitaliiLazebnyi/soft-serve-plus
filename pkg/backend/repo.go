@@ -1742,6 +1742,13 @@ func (d *Backend) repoPath(name string) string {
 // repoPathExists reports whether anything occupies the repository's directory,
 // whether or not a database row points at it.
 func (d *Backend) repoPathExists(name string) bool {
+	// path.Clean in SanitizeRepo only knows "/", so a name such as
+	// `..\..\x` reaches here intact, and filepath.Join on Windows would
+	// resolve its ".." segments and probe outside the repositories tree.
+	// No repository name holds a backslash, so refuse it on every OS.
+	if strings.Contains(name, `\`) {
+		return false
+	}
 	_, err := os.Lstat(d.repoPath(name))
 	return err == nil
 }

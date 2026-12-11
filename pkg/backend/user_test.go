@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/charmbracelet/soft-serve/pkg/config"
 	"github.com/charmbracelet/soft-serve/pkg/db"
 	"github.com/charmbracelet/soft-serve/pkg/db/models"
+	"github.com/charmbracelet/soft-serve/pkg/hooks"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
 	"github.com/charmbracelet/soft-serve/pkg/store"
 	"github.com/charmbracelet/soft-serve/pkg/webhook"
@@ -2416,5 +2418,35 @@ func TestDeleteUserWaitsForRepoCreatePostgres(t *testing.T) {
 	}
 	if got, want := m.UserID, owner.ID(); got != want {
 		t.Fatalf("m.UserID = %v, want %v", got, want)
+	}
+}
+
+// TestReadableRefusesBackslashNames verifies that a name with a backslash
+// never reaches the filesystem and is no repository's, even when a
+// directory of that name exists, as it can on a Unix host.
+func TestReadableRefusesBackslashNames(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := context.Background()
+
+	user, err := be.CreateUser(ctx, "someone", proto.UserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = `x\y`
+	if err := os.MkdirAll(filepath.Join(hooks.ReposPath(cfg), name+".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if be.repoPathExists(name) {
+		t.Fatal("repoPathExists accepted a name with a backslash")
+	}
+	for _, n := range []string{name, `..\..\x`} {
+		r, level, err := be.Readable(ctx, n, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r != nil || level != access.NoAccess {
+			t.Fatalf("Readable(%q) = %v, %v; want nil, NoAccess", n, r, level)
+		}
 	}
 }
