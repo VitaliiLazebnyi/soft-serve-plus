@@ -792,7 +792,7 @@ func (s *server) serviceRPC(w http.ResponseWriter, r *http.Request, gr *gitReque
 	// Open a gzip body before writing any header, so a body that is not
 	// gzip gets a client error rather than a 200 followed by an error page.
 	var reader io.Reader = r.Body
-	if r.Header.Get("Content-Encoding") == "gzip" {
+	if isGzipEncoding(r.Header.Get("Content-Encoding")) {
 		gz, err := gzip.NewReader(r.Body)
 		if err != nil {
 			logger.Debugf("bad gzip request body: %v", err)
@@ -803,14 +803,7 @@ func (s *server) serviceRPC(w http.ResponseWriter, r *http.Request, gr *gitReque
 			return
 		}
 		defer gz.Close() //nolint: errcheck
-		reader = gz
-		if service == gitserve.ReceivePackService && cfg.MaxPushSize > 0 {
-			// git bounds the pack it reads, but a few KiB of gzip can
-			// inflate to gigabytes, so bound the inflated body too. The
-			// slack covers the commands and pkt-line framing around the
-			// pack, which git does not count.
-			reader = &limitedReader{r: gz, n: pushBodyLimit(cfg.MaxPushSize)}
-		}
+		reader = limitInflated(service, gz, cfg.MaxPushSize)
 	}
 
 	// git reads the request while it writes the response: receive-pack
@@ -1112,6 +1105,36 @@ func hdrNocache(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-cache, max-age=0, must-revalidate")
 }
 
+// limitInflated bounds the inflated body of a gzip request, since a few KiB
+// of gzip can inflate to gigabytes. It is streamed, as git may exit before
+// the client has sent it all, so a body past the limit fails the read that
+// git sees and cannot change the status of the response already started.
+func limitInflated(service gitserve.Service, gz io.Reader, maxPush int64) io.Reader {
+	switch service {
+	case gitserve.ReceivePackService:
+		if maxPush > 0 {
+			// git bounds the pack it reads, but not what the gzip
+			// holds. The slack covers the commands and pkt-line
+			// framing around the pack, which git does not count.
+			return &limitedReader{r: gz, n: pushBodyLimit(maxPush)}
+		}
+	case gitserve.UploadPackService:
+		return &limitedReader{r: gz, n: uploadPackBodyLimit, err: errBodyTooLarge}
+	}
+	return gz
+}
+
+// uploadPackBodyLimit is how many inflated bytes a gzip upload-pack request
+// body may have. The body lists wants and haves, tens of bytes each, so this
+// is far past what a real fetch sends, yet a bomb cannot grow past it.
+const uploadPackBodyLimit = 64 << 20
+
+// isGzipEncoding reports whether a Content-Encoding value names gzip. Like
+// git http-backend it accepts the legacy x-gzip name too.
+func isGzipEncoding(v string) bool {
+	return v == "gzip" || v == "x-gzip"
+}
+
 // pushBodySlack is how much more than max_push_size a push request's
 // inflated body may have: the ref update commands and framing that git does
 // not count against receive.maxInputSize.
@@ -1134,9 +1157,21 @@ var errPushTooLarge = errors.New("push is larger than max_push_size")
 // limitedReader reads from r until n bytes have been read, then fails with
 // errPushTooLarge rather than ending cleanly, so git sees a failed read and
 // not a short pack.
+// err replaces errPushTooLarge when it is set.
 type limitedReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	n   int64
+	err error
+}
+
+// errBodyTooLarge is the read error for an upload-pack body past its limit.
+var errBodyTooLarge = errors.New("request body is too large")
+
+func (l *limitedReader) tooLarge() error {
+	if l.err != nil {
+		return l.err
+	}
+	return errPushTooLarge
 }
 
 func (l *limitedReader) Read(p []byte) (int, error) {
@@ -1144,7 +1179,7 @@ func (l *limitedReader) Read(p []byte) (int, error) {
 		// Only fail if there is more to read.
 		var b [1]byte
 		if n, err := l.r.Read(b[:]); n > 0 {
-			return 0, errPushTooLarge
+			return 0, l.tooLarge()
 		} else if err != nil {
 			return 0, err
 		}

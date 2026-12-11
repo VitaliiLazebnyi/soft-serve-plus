@@ -2486,3 +2486,65 @@ func TestPushBodyLimit(t *testing.T) {
 		t.Fatalf("read %q, error %v; want \"0000\", nil", b, err)
 	}
 }
+
+// An upload-pack request is a few wants and haves, so a gzip body that
+// inflates past the limit is a bomb: the read git sees fails, where it used
+// to be fed to git without bound.
+func TestLimitInflatedUploadPack(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(make([]byte, uploadPackBodyLimit+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := gzip.NewReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := limitInflated(gitserve.UploadPackService, zr, 0)
+	if _, err := io.ReadAll(r); !errors.Is(err, errBodyTooLarge) {
+		t.Fatalf("error = %v, want %v", err, errBodyTooLarge)
+	}
+	// Other services are not bounded by it.
+	if r := limitInflated(gitserve.Service("other"), zr, 0); r != io.Reader(zr) {
+		t.Fatal("a service other than upload-pack was limited")
+	}
+}
+
+// x-gzip is gzip, as git http-backend takes it: a body with that encoding
+// is inflated, not handed to git raw, and a bad one is a client error.
+func TestServiceRPCXGzip(t *testing.T) {
+	t.Parallel()
+	f := newOracleFixture(t)
+	auth := "Token " + f.token
+	ownerCtx := proto.WithUserContext(f.ctx, f.owner)
+	if _, err := f.be.CreateRepository(ownerCtx, "public", f.owner, proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	send := func(body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/public.git/git-upload-pack", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+		req.Header.Set("Content-Encoding", "x-gzip")
+		req.Header.Set("Authorization", auth)
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, req)
+		return w
+	}
+	if got := send([]byte("not gzip")).Code; got != http.StatusBadRequest {
+		t.Fatalf("bad x-gzip body: code = %v, want %v", got, http.StatusBadRequest)
+	}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write([]byte("0000")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := send(buf.Bytes()).Code; got != http.StatusOK {
+		t.Fatalf("x-gzip body: code = %v, want %v", got, http.StatusOK)
+	}
+}
