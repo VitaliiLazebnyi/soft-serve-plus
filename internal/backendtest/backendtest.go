@@ -124,12 +124,16 @@ func build(ctx context.Context, dbx *db.DB, dataSource, dataPath string, opts []
 	if o.store != nil {
 		st = o.store(st)
 	}
+	be := backend.New(cfg, dbx, st, o.logger)
+	// Tests count one attempt per delivery and must not wait for the backoff
+	// of the automatic retries.
+	be.SetWebhookRetryDelays()
 	return &Env{
 		Ctx:     ctx,
 		Cfg:     cfg,
 		DB:      dbx,
 		Store:   st,
-		Backend: backend.New(cfg, dbx, st, o.logger),
+		Backend: be,
 		Logger:  o.logger,
 	}, nil
 }

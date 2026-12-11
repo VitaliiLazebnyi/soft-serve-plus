@@ -124,6 +124,14 @@ type Backend struct {
 // are stored, ignoring refs/replace (see New).
 const noReplaceObjectsEnv = "GIT_NO_REPLACE_OBJECTS"
 
+// SetWebhookRetryDelays sets the waits before each automatic retry of a failed
+// webhook delivery; none turns the retries off. It is for tests, which count
+// one attempt per delivery and must not wait for the backoff. Call it before
+// the Backend is used.
+func (d *Backend) SetWebhookRetryDelays(delays ...time.Duration) {
+	d.webhooks.SetRetryDelays(delays...)
+}
+
 // New returns a new Soft Serve backend.
 //
 // New sets GIT_NO_REPLACE_OBJECTS=1 in the environment of the whole
