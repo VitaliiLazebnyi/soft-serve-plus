@@ -1539,6 +1539,7 @@ func TestBranchAndTagEventsSentWhenSessionEndsAfterRefChange(t *testing.T) {
 			// The event is built by the backend, so the session runs on one
 			// whose store is st.
 			stBe := backend.New(cmdsOf(ownerCtx).cfg, cmdsOf(ownerCtx).db, st, nil)
+			stBe.SetWebhookRetryDelays() // one attempt per delivery, no backoff wait
 			sess = withTestBackend(withTestStore(sess, st), stBe)
 
 			if err := runRepo(t, sess, tc.args...); err != nil {
