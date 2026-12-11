@@ -39,8 +39,54 @@ func IsZeroHash(h string) bool {
 	return zeroHashPattern.MatchString(h)
 }
 
-// Commit is a wrapper around git.Commit with helper methods.
-type Commit = git.Commit
+// Commit is a commit read from a repository. It is a struct of its own, not
+// an alias of git-module's Commit, because that type carries methods
+// (Parent, Ancestors, Entries, Blob, ...) that run git without the
+// repository's context or limits and outside the recovery of
+// CatFileCommit. Only what callers need is copied out of it.
+type Commit struct {
+	// ID is the hash of the commit.
+	ID *git.SHA1
+	// Author and Committer are never nil in a commit read from a
+	// repository.
+	Author    *git.Signature
+	Committer *git.Signature
+	// Message is the full commit message.
+	Message string
+
+	parents []*git.SHA1
+}
+
+// newCommit copies what Commit holds out of a commit git-module parsed.
+func newCommit(c *git.Commit) *Commit {
+	n := &Commit{ID: c.ID, Author: c.Author, Committer: c.Committer, Message: c.Message}
+	for i := 0; ; i++ {
+		id, err := c.ParentID(i)
+		if err != nil {
+			break
+		}
+		n.parents = append(n.parents, id)
+	}
+	return n
+}
+
+// Summary returns the first line of the commit message.
+func (c *Commit) Summary() string {
+	s, _, _ := strings.Cut(c.Message, "\n")
+	return s
+}
+
+// ParentsCount returns the number of parents: 0 for a root commit.
+func (c *Commit) ParentsCount() int { return len(c.parents) }
+
+// ParentID returns the hash of the n-th parent (0-based). It returns
+// git.ErrParentNotExist if there is no such parent.
+func (c *Commit) ParentID(n int) (*git.SHA1, error) {
+	if n < 0 || n >= len(c.parents) {
+		return nil, git.ErrParentNotExist
+	}
+	return c.parents[n], nil
+}
 
 // Commits is a list of commits.
 type Commits []*Commit
@@ -61,6 +107,15 @@ type Commits []*Commit
 // ErrMalformedCommit. Its message names only the revision, since it reaches
 // SSH users; what the parser reported is logged on the default logger.
 func (r *Repository) CatFileCommit(rev string) (c *Commit, err error) {
+	gc, err := r.catFileCommit(rev)
+	if err != nil {
+		return nil, err
+	}
+	return newCommit(gc), nil
+}
+
+// catFileCommit is CatFileCommit before the copy into a Commit.
+func (r *Repository) catFileCommit(rev string) (c *git.Commit, err error) {
 	malformed := func(reason any) error {
 		// Debug, not Warn: nothing caches a failed parse, so anyone who
 		// can push such a commit could otherwise fill the log.
@@ -94,6 +149,20 @@ func (r *Repository) CatFileCommit(rev string) (c *Commit, err error) {
 // CatFileCommit would return, and the error is for a failure of the whole
 // read.
 func (r *Repository) catFileCommits(revs []string) ([]*Commit, []error, error) {
+	read, errs, err := r.catFileGitCommits(revs)
+	if err != nil {
+		return nil, nil, err
+	}
+	commits := make([]*Commit, len(read))
+	for i, c := range read {
+		if c != nil {
+			commits[i] = newCommit(c)
+		}
+	}
+	return commits, errs, nil
+}
+
+func (r *Repository) catFileGitCommits(revs []string) ([]*git.Commit, []error, error) {
 	if len(revs) == 0 {
 		return nil, nil, nil
 	}
