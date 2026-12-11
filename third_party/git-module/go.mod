@@ -1,0 +1,8 @@
+module github.com/aymanbagabas/git-module
+
+go 1.16
+
+require (
+	github.com/mcuadros/go-version v0.0.0-20190308113854-92cdf37c5b75
+	github.com/stretchr/testify v1.8.4
+)

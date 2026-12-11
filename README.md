@@ -543,6 +543,14 @@ webhook:
 # public).
 #default_private: false
 
+# Hash algorithm of repositories created empty: repo create without
+# --object-format, push-to-create and default_repo. "sha1" (the default) or
+# "sha256". A push-to-create must come from a repository of this format. An
+# imported repository keeps the format of its source, and existing
+# repositories are never converted. SHA-1 and SHA-256 repositories are served
+# side by side.
+#default_object_format: sha1
+
 # Name of a repository to create automatically on boot if it doesn't already
 # exist. Empty disables this behavior.
 #default_repo: ""
@@ -574,6 +582,7 @@ merged with the file's keys instead. Here are some examples:
 - `SOFT_SERVE_ADMIN_ONLY_CREATE`: Only server admins may create repositories. Owners and admin-access collaborators can no longer rename repositories, and anonymous access to names that do not exist yet is capped at read-only. Defaults to `false`. Access to existing repositories is not affected.
 - `SOFT_SERVE_MAX_REPOS_PER_USER`: Maximum number of repositories each user may create. Server admins are exempt, and repositories created without an account count together as one user. Defaults to `0` (no limit).
 - `SOFT_SERVE_DEFAULT_PRIVATE`: Make repositories created without an explicit visibility (push-to-create, `repo create` and `repo import` without `--private`, `default_repo`) private. Defaults to `false`. When set, anonymous push-to-create is refused, and anonymous `repo create` and `repo import` need `--private=false`, since an anonymous user could not access the private repository.
+- `SOFT_SERVE_DEFAULT_OBJECT_FORMAT`: Hash algorithm of repositories created empty (push-to-create, `repo create` without `--object-format`, `default_repo`): `sha1` or `sha256`. Defaults to `sha1`. See [SHA-256 Repositories](#sha-256-repositories).
 - `SOFT_SERVE_DEFAULT_REPO`: Repository name to create on boot if missing
 - `SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS`: Comma-separated list of the signature algorithms accepted for client public key authentication. Empty means the secure defaults (see [SSH Algorithms](#ssh-algorithms))
 - `SOFT_SERVE_DB_MAX_OPEN_CONNS`: The maximum number of open database connections. `0` (the default) means no limit. The pool keeps up to 2 idle connections
@@ -1268,6 +1277,35 @@ Over SSH, git creates the repository and pushes in one session. If that push
 fails without writing any ref, the repository is removed at once, under the
 same rules: it is kept if it was used meanwhile, or if another push or LFS
 upload to it is running.
+
+### SHA-256 Repositories
+
+Soft Serve Plus serves SHA-256 repositories (`git init --object-format=sha256`)
+and SHA-1 ones side by side. Every repository keeps the hash algorithm it was
+created with; git cannot convert one.
+
+```sh
+# Create a SHA-256 repository
+ssh -p 23231 localhost repo create icecream --object-format sha256
+
+# Or a SHA-1 one, whatever the server's default
+ssh -p 23231 localhost repo create legacy --object-format sha1
+```
+
+A repository created without `--object-format`, by push-to-create or by
+`default_repo` uses the server's `default_object_format`
+(`SOFT_SERVE_DEFAULT_OBJECT_FORMAT`), `sha1` unless set. git cannot tell the
+server the format of a repository it is about to push before the server
+creates it, so push-to-create only works from a repository of the default
+format; create a repository of the other format with `repo create
+--object-format` first. An imported or mirrored repository keeps the format of
+its source.
+
+A push between repositories of different formats fails: git reports that the
+receiving end does not support the repository's hash algorithm. Clones of a
+SHA-256 repository are SHA-256, and need git 2.29 or later; webhooks, `repo
+commit`, `repo tree`, `repo blob`, the TUI and branch and tag deletes show its
+64-digit object IDs, and a deleted branch or tag reports a 64-zero `after`.
 
 ### Nested Repositories
 
