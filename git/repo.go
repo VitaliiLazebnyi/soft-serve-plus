@@ -61,9 +61,39 @@ func Init(ctx context.Context, path string, bare bool) (*Repository, error) {
 	return InitFormat(ctx, path, bare, "")
 }
 
+// minObjectFormatVersion is the first git release whose init accepts
+// --object-format.
+var minObjectFormatVersion = Version{Major: 2, Minor: 29}
+
+// ErrObjectFormatUnsupported is returned when a repository of a given object
+// format cannot be created because the installed git is too old.
+var ErrObjectFormatUnsupported = errors.New("object format not supported by this git")
+
+// binVersion reads git's version; tests replace it to stand in for an old git.
+var binVersion = BinVersion
+
 // InitFormat is Init for a repository of the given object format, "sha1" or
 // "sha256"; empty means git's default.
+//
+// A git older than 2.29 has no --object-format and only makes sha1
+// repositories, so there "sha1" is asked for by omitting the flag and any
+// other format is an error (ErrObjectFormatUnsupported). On newer git "sha1"
+// is passed explicitly, so an operator's init.defaultObjectFormat cannot turn
+// it into something else.
 func InitFormat(ctx context.Context, path string, bare bool, objectFormat string) (*Repository, error) {
+	if objectFormat != "" {
+		v, err := binVersion(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if v.Less(minObjectFormatVersion) {
+			if objectFormat != "sha1" {
+				return nil, fmt.Errorf("%w: %s repositories need git %s or newer, this is git %s", ErrObjectFormatUnsupported, objectFormat, minObjectFormatVersion, v)
+			}
+			objectFormat = ""
+		}
+	}
+
 	if bare {
 		path = strings.TrimSuffix(path, ".git") + ".git"
 	}
