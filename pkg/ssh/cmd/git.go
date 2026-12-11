@@ -350,6 +350,7 @@ func (cmds *Commands) newGitRequest(cmd *cobra.Command, args []string) (*gitRequ
 			Logger: logger,
 
 			MaxInputSize: cfg.MaxPushSize,
+			FsckObjects:  cfg.FsckObjects,
 		},
 	}, nil
 }

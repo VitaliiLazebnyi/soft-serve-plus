@@ -1408,3 +1408,29 @@ func TestGitCommandMaxInputSize(t *testing.T) {
 		}
 	}
 }
+
+// gitCommand turns on object checks for receive-pack only, and only when
+// asked.
+func TestGitCommandFsckObjects(t *testing.T) {
+	t.Parallel()
+	const want = "receive.fsckObjects=true"
+	has := func(args []string) bool {
+		for _, a := range args {
+			if a == want {
+				return true
+			}
+		}
+		return false
+	}
+	scmd := ServiceCommand{Dir: t.TempDir(), FsckObjects: true}
+	if !has(gitCommand(t.Context(), ReceivePackService, scmd).Args) {
+		t.Errorf("receive-pack args lack %s", want)
+	}
+	if has(gitCommand(t.Context(), UploadPackService, scmd).Args) {
+		t.Errorf("upload-pack args have %s", want)
+	}
+	scmd.FsckObjects = false
+	if has(gitCommand(t.Context(), ReceivePackService, scmd).Args) {
+		t.Errorf("receive-pack args have %s by default", want)
+	}
+}

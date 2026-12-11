@@ -334,6 +334,12 @@ webhook:
 # default is 5 GiB.
 max_push_size: 5368709120
 
+# Check every object of a push (git's receive.fsckObjects) and refuse a push
+# with a malformed one, so such objects are not stored and served to cloners.
+# Off by default: repositories with a long history often hold objects that
+# fail the checks, and pushing them would then fail.
+#fsck_objects: false
+
 # Make repositories created without an explicit visibility private:
 # push-to-create over SSH and HTTP, repo create and repo import without
 # --private, and default_repo. "repo create --private=false" still creates a
