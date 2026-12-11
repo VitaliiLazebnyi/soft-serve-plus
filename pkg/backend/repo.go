@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -1087,7 +1086,7 @@ func (d *Backend) removeRepoFiles(name string, repoID int64, inPlace bool) {
 	if err := remove(rp); err != nil {
 		d.logger.Error("failed to delete repository directory", "repo", name, "path", rp, "err", err)
 	}
-	lfsPath := filepath.Join(d.cfg.DataPath, "lfs", strconv.FormatInt(repoID, 10))
+	lfsPath := storage.RepoDir(d.cfg.DataPath, repoID)
 	if err := os.RemoveAll(lfsPath); err != nil {
 		d.logger.Error("failed to delete lfs objects", "repo", name, "path", lfsPath, "err", err)
 	}
