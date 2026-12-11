@@ -49,28 +49,12 @@ func RunRemoteGit(ctx context.Context, dir string, env []string, args ...string)
 	// the background of any terminal, where a credential prompt would
 	// stop it with SIGTTIN rather than fail.
 	cmd.Env = append(append(os.Environ(), env...), "GIT_TERMINAL_PROMPT=0")
-	// The remote is the user's to choose, so nothing the server account
-	// holds for other hosts may reach it: not its global or system git
-	// configuration (credential helpers, http.extraHeader, url.*.insteadOf),
-	// not its ~/.netrc, which curl reads from $HOME, and no askpass program.
-	// An empty credential.helper also resets any a repository's own or the
-	// server's environment configuration names. HOME and the XDG directory
-	// point at an empty directory of this run's. ssh finds its keys and
-	// known_hosts through the account's passwd entry, not $HOME, so the ssh
-	// policy is unaffected.
-	home, err := os.MkdirTemp("", "soft-serve-git-home-")
+	isolated, cleanup, err := IsolatedGitEnv()
 	if err != nil {
-		return fmt.Errorf("create git home: %w", err)
+		return err
 	}
-	defer os.RemoveAll(home) //nolint:errcheck
-	cmd.Env = append(cmd.Env,
-		"GIT_CONFIG_GLOBAL="+os.DevNull,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_ASKPASS=",
-		"HOME="+home,
-		"USERPROFILE="+home,
-		"XDG_CONFIG_HOME="+home,
-	)
+	defer cleanup()
+	cmd.Env = append(cmd.Env, isolated...)
 	extra := []git.ConfigEntry{{Key: "credential.helper", Value: ""}}
 	if dir != "" {
 		// A command in a repository runs that repository's own hooks,
@@ -95,6 +79,36 @@ func RunRemoteGit(ctx context.Context, dir string, env []string, args ...string)
 		return fmt.Errorf("git %s: %w", redactURLs(strings.Join(args, " ")), err)
 	}
 	return nil
+}
+
+// IsolatedGitEnv returns the environment that keeps what the server account
+// holds for other hosts away from a git command, and the function that
+// removes the directory it points HOME at; call it when the command is done.
+//
+// The remote is the user's to choose, so nothing the server account holds
+// must reach it: not its global or system git configuration (credential
+// helpers, http.extraHeader, url.*.insteadOf), not its ~/.netrc, which curl
+// reads from $HOME, and no askpass program. HOME and the XDG directory point
+// at an empty directory of this run's. ssh finds its keys and known_hosts
+// through the account's passwd entry, not $HOME, so the ssh policy is
+// unaffected. The repository's own configuration still applies.
+//
+// RunRemoteGit runs under it, and so must every git command that reads or
+// resolves a remote to validate it: a url.*.insteadOf rule seen only by the
+// validation would check a URL other than the one the fetch then uses.
+func IsolatedGitEnv() ([]string, func(), error) {
+	home, err := os.MkdirTemp("", "soft-serve-git-home-")
+	if err != nil {
+		return nil, nil, fmt.Errorf("create git home: %w", err)
+	}
+	return []string{
+		"GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_ASKPASS=",
+		"HOME=" + home,
+		"USERPROFILE=" + home,
+		"XDG_CONFIG_HOME=" + home,
+	}, func() { os.RemoveAll(home) }, nil //nolint:errcheck
 }
 
 // urlPattern matches a URL as git and remotes print it in messages: a scheme
