@@ -84,7 +84,8 @@ func (cmds *Commands) branchDefaultCommand() *cobra.Command {
 					return err
 				}
 				// The mirror's HEAD follows the remote's, as its branches
-				// do, and the next sync would undo this change.
+				// do (see MirrorPull), so the next sync would undo this
+				// change.
 				if rr.IsMirror() {
 					return proto.ErrMirrorReadOnly
 				}
