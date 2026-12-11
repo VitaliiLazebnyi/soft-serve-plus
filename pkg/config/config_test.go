@@ -2754,6 +2754,13 @@ func TestValidateRejectsUnusableValues(t *testing.T) {
 		{"ssh idle timeout negative", func(c *Config) { c.SSH.IdleTimeout = -1 }, "ssh.idle_timeout"},
 		{"git max timeout negative", func(c *Config) { c.Git.MaxTimeout = -1 }, "git.max_timeout"},
 		{"git idle timeout negative", func(c *Config) { c.Git.IdleTimeout = -1 }, "git.idle_timeout"},
+		{"ssh max timeout largest", func(c *Config) { c.SSH.MaxTimeout = int(maxTimeoutSeconds) }, ""},
+		{"ssh max timeout overflows", func(c *Config) { c.SSH.MaxTimeout = int(maxTimeoutSeconds) + 1 }, "ssh.max_timeout"},
+		{"ssh idle timeout overflows", func(c *Config) { c.SSH.IdleTimeout = 10000000000 }, "ssh.idle_timeout"},
+		{"git max timeout overflows", func(c *Config) { c.Git.MaxTimeout = 10000000000 }, "git.max_timeout"},
+		{"git idle timeout overflows", func(c *Config) { c.Git.IdleTimeout = 10000000000 }, "git.idle_timeout"},
+		{"http max timeout overflows", func(c *Config) { c.HTTP.MaxTimeout = 10000000000 }, "http.max_timeout"},
+		{"http idle timeout overflows", func(c *Config) { c.HTTP.IdleTimeout = 10000000000 }, "http.idle_timeout"},
 		{"timeouts zero", func(c *Config) {
 			c.SSH.MaxTimeout, c.SSH.IdleTimeout, c.Git.MaxTimeout, c.Git.IdleTimeout = 0, 0, 0, 0
 		}, ""},

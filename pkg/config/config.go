@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1173,6 +1174,10 @@ func (c *Config) check() error {
 		return err
 	}
 
+	if err := c.checkTimeouts(); err != nil {
+		return err
+	}
+
 	if c.Git.Enabled && c.Git.MaxConnections < 1 {
 		return fmt.Errorf("git.max_connections: %d must be at least 1", c.Git.MaxConnections)
 	}
@@ -1221,6 +1226,32 @@ func (c *Config) checkNotNegative() error {
 	} {
 		if v.value < 0 {
 			return fmt.Errorf("%s: %d is negative; %s", v.name, v.value, v.zero)
+		}
+	}
+	return nil
+}
+
+// maxTimeoutSeconds is the largest timeout, in seconds, that time.Duration
+// holds: it counts nanoseconds in an int64. A larger value wraps to a
+// negative duration, which closes every connection at once, or, for an idle
+// timeout, turns the timeout off without a warning.
+const maxTimeoutSeconds = math.MaxInt64 / int64(time.Second)
+
+// checkTimeouts rejects a timeout too large for time.Duration to hold.
+func (c *Config) checkTimeouts() error {
+	for _, v := range []struct {
+		name  string
+		value int64
+	}{
+		{"ssh.max_timeout", int64(c.SSH.MaxTimeout)},
+		{"ssh.idle_timeout", int64(c.SSH.IdleTimeout)},
+		{"git.max_timeout", int64(c.Git.MaxTimeout)},
+		{"git.idle_timeout", int64(c.Git.IdleTimeout)},
+		{"http.max_timeout", int64(c.HTTP.MaxTimeout)},
+		{"http.idle_timeout", int64(c.HTTP.IdleTimeout)},
+	} {
+		if v.value > maxTimeoutSeconds {
+			return fmt.Errorf("%s: %d is more than the largest timeout the server can hold, %d seconds", v.name, v.value, maxTimeoutSeconds)
 		}
 	}
 	return nil
