@@ -43,6 +43,16 @@ type WebhookStore interface {
 
 	// GetWebhookEventsByWebhookID returns all webhook events for a webhook.
 	GetWebhookEventsByWebhookID(ctx context.Context, h db.Handler, webhookID int64) ([]models.WebhookEvent, error)
+	// GetWebhookEventsByRepoID returns the events of all of a repository's
+	// webhooks, oldest first, in one query. Group them by WebhookID to get
+	// what GetWebhookEventsByWebhookID returns for each webhook.
+	GetWebhookEventsByRepoID(ctx context.Context, h db.Handler, repoID int64) ([]models.WebhookEvent, error)
+	// GetWebhookSubscriptionsByRepoIDWhereEvent returns, for each active
+	// webhook of a repository and each of the events that it subscribes to,
+	// one row with the webhook and the event, ordered by webhook ID and then
+	// by event. It reads what GetWebhooksByRepoIDWhereEvent reads once per
+	// event, in one query.
+	GetWebhookSubscriptionsByRepoIDWhereEvent(ctx context.Context, h db.Handler, repoID int64, events []int) ([]models.WebhookSubscription, error)
 	// CreateWebhookEvents creates webhook events for a webhook.
 	CreateWebhookEvents(ctx context.Context, h db.Handler, webhookID int64, events []int) error
 	// DeleteWebhookEventsByID deletes the webhook events with the given IDs

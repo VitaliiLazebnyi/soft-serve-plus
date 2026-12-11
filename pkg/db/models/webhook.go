@@ -27,6 +27,13 @@ type WebhookEvent struct {
 	CreatedAt time.Time `db:"created_at"`
 }
 
+// WebhookSubscription is a webhook with one event it subscribes to, as a
+// join of the two returns it.
+type WebhookSubscription struct {
+	Webhook
+	Event int `db:"event"`
+}
+
 // WebhookDelivery is a webhook delivery.
 type WebhookDelivery struct {
 	ID              uuid.UUID      `db:"id"`

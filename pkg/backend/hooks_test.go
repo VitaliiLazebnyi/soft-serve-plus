@@ -855,3 +855,53 @@ func TestAfterPushShutdownRecordsUndelivered(t *testing.T) {
 		t.Fatalf("request errors = %q, want %q", got, want)
 	}
 }
+
+// queryCountingStore counts the webhook reads that list and push paths make.
+type queryCountingStore struct {
+	store.Store
+	perWebhookEvents, perEventSubscribers atomic.Int32
+}
+
+func (s *queryCountingStore) GetWebhookEventsByWebhookID(ctx context.Context, h db.Handler, id int64) ([]models.WebhookEvent, error) {
+	s.perWebhookEvents.Add(1)
+	return s.Store.GetWebhookEventsByWebhookID(ctx, h, id)
+}
+
+func (s *queryCountingStore) GetWebhooksByRepoIDWhereEvent(ctx context.Context, h db.Handler, repoID int64, events []int) ([]models.Webhook, error) {
+	s.perEventSubscribers.Add(1)
+	return s.Store.GetWebhooksByRepoIDWhereEvent(ctx, h, repoID, events)
+}
+
+// Listing webhooks reads their events with one query however many there
+// are, and a push reads its subscribers with one, for all three events.
+func TestWebhookReadsDoNotQueryPerWebhookOrEvent(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	cs := &queryCountingStore{Store: e.be.store}
+	e.be.store = cs
+	for i := range 4 {
+		e.createHook(t, fmt.Sprintf("https://93.184.216.34/%d", i), webhook.EventPush, webhook.EventBranchTagCreate)
+	}
+
+	hooks, err := e.be.ListWebhooks(e.ctx, e.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hooks) != 4 {
+		t.Fatalf("len(hooks) = %v, want 4", len(hooks))
+	}
+	for _, h := range hooks {
+		if got, want := sortedEvents(h.Events), ([]webhook.Event{webhook.EventBranchTagCreate, webhook.EventPush}); !reflect.DeepEqual(got, want) {
+			t.Fatalf("webhook %d events = %v, want %v", h.ID, got, want)
+		}
+	}
+	if got := cs.perWebhookEvents.Load(); got != 0 {
+		t.Fatalf("per-webhook event queries = %v, want 0", got)
+	}
+
+	e.be.queuePushEvents(e.ctx, e.repo, e.admin, nil)
+	e.drainDeliveries(t)
+	if got := cs.perEventSubscribers.Load(); got != 0 {
+		t.Fatalf("per-event subscriber queries = %v, want 0", got)
+	}
+}
