@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -232,6 +233,9 @@ func gitCommand(ctx context.Context, svc Service, scmd ServiceCommand) *exec.Cmd
 		// the server user's configuration sets.
 		"-c", hooksPath.Key + "=" + hooksPath.Value,
 	}...)
+	if svc == ReceivePackService && scmd.MaxInputSize > 0 {
+		cmd.Args = append(cmd.Args, "-c", "receive.maxInputSize="+strconv.FormatInt(scmd.MaxInputSize, 10))
+	}
 	for _, kv := range scmd.Config {
 		cmd.Args = append(cmd.Args, "-c", kv)
 	}
@@ -685,6 +689,11 @@ type ServiceCommand struct {
 	// Config holds extra "key=value" git settings, each passed to git
 	// with -c before the service name.
 	Config []string
+
+	// MaxInputSize, when more than 0, is the largest push receive-pack
+	// takes, in bytes. It is passed as receive.maxInputSize, so a push
+	// cannot fill the disk; other services ignore it.
+	MaxInputSize int64
 
 	// JoinStdin makes the handler wait, once git has exited, for the copy
 	// of Stdin to git to end even when Stdin takes no read deadline that

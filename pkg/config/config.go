@@ -345,6 +345,12 @@ type Config struct {
 	// against the limit. 0 (the default) means no limit.
 	MaxReposPerUser int `env:"MAX_REPOS_PER_USER" yaml:"max_repos_per_user"`
 
+	// MaxPushSize is the largest push, in bytes, that git receive-pack
+	// takes, over HTTP and SSH. It is passed to git as receive.maxInputSize,
+	// and an HTTP push's body is bounded by it after decompression, so a
+	// client cannot fill the disk with one push. 0 means no limit.
+	MaxPushSize int64 `env:"MAX_PUSH_SIZE" yaml:"max_push_size"`
+
 	// DefaultPrivate makes repositories created without an explicit
 	// visibility private: push-to-create over SSH and HTTP, repo create and
 	// repo import without --private, and default_repo on boot. An explicit
@@ -482,6 +488,7 @@ func (c *Config) Environ() []string {
 
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_ADMIN_ONLY_CREATE=%t", c.AdminOnlyCreate))
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_MAX_REPOS_PER_USER=%d", c.MaxReposPerUser))
+	envs = append(envs, fmt.Sprintf("SOFT_SERVE_MAX_PUSH_SIZE=%d", c.MaxPushSize))
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_DEFAULT_PRIVATE=%t", c.DefaultPrivate))
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_DEFAULT_OBJECT_FORMAT=%s", c.DefaultObjectFormat))
 
@@ -993,6 +1000,8 @@ func DefaultConfig() *Config {
 			DataSource: "soft-serve.db" +
 				"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
 		},
+		// 5 GiB, as for an LFS object: well above what a push normally is.
+		MaxPushSize: 5 << 30,
 		LFS: LFSConfig{
 			Enabled:    true,
 			SSHEnabled: false,
@@ -1196,6 +1205,7 @@ func (c *Config) checkNotNegative() error {
 		{"http.max_connections", int64(c.HTTP.MaxConnections), noLimit},
 		{"http.max_connections_per_ip", int64(c.HTTP.MaxConnectionsPerIP), noLimit},
 		{"lfs.max_object_size", c.LFS.MaxObjectSize, noLimit},
+		{"max_push_size", c.MaxPushSize, noLimit},
 		{"max_repos_per_user", int64(c.MaxReposPerUser), noLimit},
 		{"ssh.max_connections", int64(c.SSH.MaxConnections), noLimit},
 		{"ssh.max_connections_per_ip", int64(c.SSH.MaxConnectionsPerIP), noLimit},
