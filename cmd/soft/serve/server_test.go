@@ -180,6 +180,79 @@ func TestWarnShortGitIdleTimeout(t *testing.T) {
 	}
 }
 
+// Serving TLS while http.public_url is http:// is warned about at startup,
+// since the clone URLs and LFS links the server hands out would not work. A
+// public URL on the listener's host and port is what is checked; https://,
+// plain HTTP, another host or port, and a disabled HTTP server are not.
+func TestWarnTLSWithHTTPPublicURL(t *testing.T) {
+	warnings := func(cfg *config.Config) string {
+		var buf bytes.Buffer
+		warnTLSWithHTTPPublicURL(cfg, log.New(&buf))
+		return buf.String()
+	}
+
+	tlsConfig := func(listen, public string) *config.Config {
+		cfg := config.DefaultConfig()
+		cfg.HTTP.ListenAddr = listen
+		cfg.HTTP.PublicURL = public
+		cfg.HTTP.TLSKeyPath = "key.pem"
+		cfg.HTTP.TLSCertPath = "cert.pem"
+		return cfg
+	}
+
+	if got := warnings(config.DefaultConfig()); got != "" {
+		t.Fatalf("default config: warnings = %q, want none", got)
+	}
+
+	for _, tc := range []struct{ name, listen, public string }{
+		{"default ports", ":23232", "http://localhost:23232"},
+		{"wildcard listen host", "0.0.0.0:8443", "http://git.example.com:8443"},
+		{"ipv6 wildcard", "[::]:8443", "http://git.example.com:8443"},
+		{"same host", "git.example.com:443", "http://git.example.com:443"},
+		{"default http port", ":80", "http://git.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := warnings(tlsConfig(tc.listen, tc.public))
+			if !strings.Contains(got, "WARN") || !strings.Contains(got, "http.public_url") {
+				t.Fatalf("warnings = %q, want an http.public_url warning", got)
+			}
+			if !strings.Contains(got, tc.public) {
+				t.Fatalf("warnings = %q, want the public URL named", got)
+			}
+		})
+	}
+
+	for _, tc := range []struct{ name, listen, public string }{
+		{"https public url", ":23232", "https://git.example.com"},
+		{"other port", ":23232", "http://localhost:8080"},
+		{"other host", "127.0.0.1:23232", "http://git.example.com:23232"},
+		{"default http port on other listen port", ":23232", "http://git.example.com"},
+		{"no public url", ":23232", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := warnings(tlsConfig(tc.listen, tc.public)); got != "" {
+				t.Fatalf("warnings = %q, want none", got)
+			}
+		})
+	}
+
+	t.Run("no tls", func(t *testing.T) {
+		cfg := tlsConfig(":23232", "http://localhost:23232")
+		cfg.HTTP.TLSKeyPath, cfg.HTTP.TLSCertPath = "", ""
+		if got := warnings(cfg); got != "" {
+			t.Fatalf("warnings = %q, want none", got)
+		}
+	})
+
+	t.Run("http disabled", func(t *testing.T) {
+		cfg := tlsConfig(":23232", "http://localhost:23232")
+		cfg.HTTP.Enabled = false
+		if got := warnings(cfg); got != "" {
+			t.Fatalf("warnings = %q, want none", got)
+		}
+	})
+}
+
 func TestEnsureDefaultRepoDisabled(t *testing.T) {
 	ctx, cfg, be := setupTestBackend(t)
 
