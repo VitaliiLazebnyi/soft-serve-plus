@@ -97,14 +97,16 @@ func (cmds *Commands) blobCommand() *cobra.Command {
 			}
 
 			c := string(bts)
-			// Plain output is the file byte for byte, as git prints it.
-			// Highlighted or numbered output is for reading in a
-			// terminal, so it is stripped of the escape sequences and
-			// control characters a file can carry.
+			// Plain output is the file byte for byte, as git prints it,
+			// for piping, unless the session has a terminal: there the
+			// escape sequences and control characters a file can carry
+			// would reach it, so they are stripped. Highlighted or
+			// numbered output is for reading, so it is always stripped.
+			pty := hasPty(ctx)
 			// Read only for the output that uses them: every session builds
 			// the command tree, whichever command it runs.
 			noColor, _ := strconv.ParseBool(os.Getenv("SOFT_SERVE_NO_COLOR"))
-			if (color && !noColor) || linenumber {
+			if (color && !noColor) || linenumber || pty {
 				c = termtext.Sanitize(c)
 			}
 			if color && !noColor {
@@ -118,8 +120,13 @@ func (cmds *Commands) blobCommand() *cobra.Command {
 				c, _ = syntax.FormatLineNumber(styles.DefaultStyles(), c, color && !noColor)
 			}
 
-			cmd.Println(c)
-			return nil
+			// A newline is added to formatted output and to a terminal's,
+			// not to a file piped as it is.
+			if pty || (color && !noColor) || linenumber {
+				c += "\n"
+			}
+			_, err = fmt.Fprint(cmd.OutOrStdout(), c)
+			return err
 		}),
 	}
 
