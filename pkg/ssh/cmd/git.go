@@ -372,6 +372,12 @@ func (cmds *Commands) runUploadPack(cmd *cobra.Command, args []string, service g
 		return err
 	}
 
+	release, err := cmds.gitProcs.acquire(r.ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	counter, seconds := uploadPackCounter, uploadPackSeconds
 	if service == gitserve.UploadArchiveService {
 		counter, seconds = uploadArchiveCounter, uploadArchiveSeconds
@@ -397,6 +403,13 @@ func (cmds *Commands) runReceivePack(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	be := r.be
+
+	// Refuse before anything is created or marked as running.
+	release, err := cmds.gitProcs.acquire(r.ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	// endPush ends the push that BeginPush marked as running, at the
 	// latest when the command returns.

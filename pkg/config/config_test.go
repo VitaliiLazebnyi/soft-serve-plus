@@ -2711,6 +2711,8 @@ func TestSSHLimitsRejectNegative(t *testing.T) {
 	}{
 		{"ssh.max_connections", func(c *Config) { c.SSH.MaxConnections = -1 }},
 		{"ssh.max_connections_per_ip", func(c *Config) { c.SSH.MaxConnectionsPerIP = -1 }},
+		{"ssh.max_git_processes", func(c *Config) { c.SSH.MaxGitProcesses = -1 }},
+		{"ssh.max_git_processes_per_ip", func(c *Config) { c.SSH.MaxGitProcessesPerIP = -1 }},
 	} {
 		cfg := DefaultConfig()
 		cfg.DataPath = t.TempDir()
@@ -2963,5 +2965,13 @@ func TestUnknownEnvFromLoad(t *testing.T) {
 	}
 	if got, want := cfg.UnknownEnv(), []string{"SOFT_SERVE_NAME_TYPO"}; !slices.Equal(got, want) {
 		t.Errorf("UnknownEnv = %v, want %v", got, want)
+	}
+}
+
+func TestSSHGitProcessLimitDefaults(t *testing.T) {
+	cfg := DefaultConfig()
+	// A share of the total, so that one address cannot take every place.
+	if cfg.SSH.MaxGitProcesses <= 0 || cfg.SSH.MaxGitProcessesPerIP <= 0 || cfg.SSH.MaxGitProcessesPerIP >= cfg.SSH.MaxGitProcesses {
+		t.Fatalf("limits = %d total, %d per address, want 0 < per address < total", cfg.SSH.MaxGitProcesses, cfg.SSH.MaxGitProcessesPerIP)
 	}
 }
