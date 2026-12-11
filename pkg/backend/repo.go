@@ -358,6 +358,29 @@ func (d *Backend) removeRepoDir(rp string) error {
 	return nil
 }
 
+// removeRepoDirAside is removeRepoDir for a directory that may still be
+// written to: rp is renamed to a hidden sibling first, so a failed removal
+// does not leave the repository's name occupied. A directory that cannot be
+// renamed is removed in place. The leftover of a failed removal is
+// reported, with its path, to be cleaned up by hand; it does not end in
+// ".git", so it is not reported as an orphan repository.
+func (d *Backend) removeRepoDirAside(rp string, repoID int64) error {
+	aside := filepath.Join(filepath.Dir(rp), fmt.Sprintf(".deleted-%d-%d", repoID, time.Now().UnixNano()))
+	if err := os.Rename(rp, aside); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			d.removeEmptyRepoParents(rp)
+			return nil
+		}
+		return d.removeRepoDir(rp)
+	}
+	err := os.RemoveAll(aside)
+	d.removeEmptyRepoParents(rp)
+	if err != nil {
+		return fmt.Errorf("repository renamed to %s, which could not be removed: %w", aside, err)
+	}
+	return nil
+}
+
 // removeEmptyRepoParents removes the directories between the repository path
 // rp and the repos directory that are empty, deepest first, so deleting or
 // renaming away a nested repository such as "a/b" does not leave an empty
@@ -917,7 +940,10 @@ func (d *Backend) deleteRepository(ctx context.Context, actor proto.User, name s
 	if err != nil {
 		return wrapRepoError(err)
 	}
-	d.removeRepoFiles(name, repoID)
+	// A push-to-create cleanup holds the push gate, which no push gets past,
+	// and retries the directory in place (see removePushCreatedDir); any
+	// other delete is not ordered against writers.
+	d.removeRepoFiles(name, repoID, keep != nil)
 
 	// The repository is gone, so its event is delivered without recording
 	// deliveries: they would refer to webhooks that no longer exist. The
@@ -1040,9 +1066,24 @@ func (d *Backend) deleteRepoRow(ctx context.Context, name string, id int64, keep
 // repository can have written there. An LFS upload, import or mirror sync
 // still running for this repository can recreate the directory after it is
 // removed, leaving an orphan that no other repository can reach.
-func (d *Backend) removeRepoFiles(name string, repoID int64) {
+//
+// The delete is not ordered against receive-pack, an LFS upload or a mirror
+// sync that is still writing into the directory (only push-to-create takes
+// the push gate), and removing a directory that is being written to can
+// fail with "directory not empty". So the directory is first renamed aside,
+// atomically, and the renamed one removed: the name is free at once, and
+// whatever a writer still does lands in a directory nothing refers to by
+// name. If that removal fails too, the leftover has no repository name and
+// does not block a new repository of the same name. With inPlace the
+// directory is removed where it is: the caller holds the push gate, so no
+// push is writing, and retries the removal itself.
+func (d *Backend) removeRepoFiles(name string, repoID int64, inPlace bool) {
 	rp := d.repoPath(name)
-	if err := d.removeRepoDir(rp); err != nil {
+	remove := d.removeRepoDir
+	if !inPlace {
+		remove = func(rp string) error { return d.removeRepoDirAside(rp, repoID) }
+	}
+	if err := remove(rp); err != nil {
 		d.logger.Error("failed to delete repository directory", "repo", name, "path", rp, "err", err)
 	}
 	lfsPath := filepath.Join(d.cfg.DataPath, "lfs", strconv.FormatInt(repoID, 10))
