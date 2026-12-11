@@ -1991,8 +1991,8 @@ func TestDeleteRepositoryCommitFailureKeepsDirectory(t *testing.T) {
 }
 
 // Once the row is gone the delete has happened: a directory that cannot be
-// removed is logged rather than reported as a failed delete, and nothing can
-// take the leftover directory over. It is an orphan, reported at start-up.
+// removed is logged rather than reported as a failed delete. The directory is
+// moved aside first, so the leftover does not keep the repository's name.
 func TestDeleteRepositoryDirectoryRemovalFailure(t *testing.T) {
 	t.Parallel()
 	// As in os/removeall_test.go: on Windows a mode only sets the read-only
@@ -2013,7 +2013,13 @@ func TestDeleteRepositoryDirectoryRemovalFailure(t *testing.T) {
 	if err := os.Chmod(objects, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(objects, 0o755) }) //nolint:errcheck
+	t.Cleanup(func() {
+		// The directory is moved aside, so is the leftover.
+		moved, _ := filepath.Glob(filepath.Join(filepath.Dir(rp), ".deleted-*", "objects"))
+		for _, m := range moved {
+			os.Chmod(m, 0o755) //nolint:errcheck
+		}
+	})
 
 	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "delrepo"); err != nil {
 		t.Fatalf("DeleteRepository => %v, want nil once the row is gone", err)
@@ -2024,36 +2030,17 @@ func TestDeleteRepositoryDirectoryRemovalFailure(t *testing.T) {
 	if !strings.Contains(logs.String(), "failed to delete repository directory") {
 		t.Errorf("removal failure not logged; logs:\n%s", logs.String())
 	}
-	if _, err := os.Stat(rp); err != nil {
-		t.Fatalf("expected the leftover directory to remain: %v", err)
+	if _, err := os.Stat(rp); !os.IsNotExist(err) {
+		t.Fatalf("the repository's name is still occupied: %v", err)
 	}
 
-	// The leftover directory is not free for the taking.
+	// The name is free for a new repository.
 	owner, err := be.User(ctx, "owner")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := be.CreateRepository(ctx, "delrepo", owner, proto.RepositoryOptions{}); !errors.Is(err, proto.ErrRepoExist) {
-		t.Errorf("CreateRepository over the leftover directory => %v, want ErrRepoExist", err)
-	}
-
-	// A delete needs the row, so deleting again leaves the directory; it
-	// is reported at start-up as an orphan.
-	if err := os.Chmod(objects, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "delrepo"); !errors.Is(err, proto.ErrRepoNotFound) {
-		t.Fatalf("second DeleteRepository => %v, want ErrRepoNotFound", err)
-	}
-	if _, err := os.Stat(rp); err != nil {
-		t.Errorf("leftover directory removed by a delete without a row: %v", err)
-	}
-	orphans, err := be.OrphanRepositoryDirs(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(orphans) != 1 || orphans[0] != rp {
-		t.Errorf("OrphanRepositoryDirs => %q, want [%q]", orphans, rp)
+	if _, err := be.CreateRepository(ctx, "delrepo", owner, proto.RepositoryOptions{}); err != nil {
+		t.Errorf("CreateRepository after the delete => %v", err)
 	}
 }
 
