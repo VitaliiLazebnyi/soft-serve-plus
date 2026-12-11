@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -181,6 +183,7 @@ func newServer(ctx context.Context, cfg *config.Config, dbx *db.DB, st store.Sto
 	warnIfAnonAdminAccess(ctx, be, logger)
 	warnUnboundedTimeouts(cfg, logger)
 	warnShortGitIdleTimeout(cfg, logger)
+	warnTLSWithHTTPPublicURL(cfg, logger)
 
 	// The backend decides this on its own; surface it once at startup so the
 	// operator does not learn about it from the first failed import.
@@ -263,6 +266,42 @@ func warnShortGitIdleTimeout(cfg *config.Config, logger *log.Logger) {
 	}
 	logger.Warn("git idle timeout is too short for ordinary fetches; a higher value is recommended",
 		"setting", "git.idle_timeout", "value", cfg.Git.IdleTimeout, "recommended", config.MinGitIdleTimeout)
+}
+
+// warnTLSWithHTTPPublicURL warns when the HTTP server serves TLS but its
+// public URL is http://, so the clone URLs and LFS hrefs the server hands
+// out are plain HTTP that the TLS listener refuses. It only checks a public
+// URL that names the HTTP listener: the host must be the listen host, or any
+// host when the listen address has none, and the port must match. A public
+// URL on another host or port is left alone, since a TLS-terminating proxy
+// in front of the server may be the one with a different scheme. It does
+// not refuse the config, and it does nothing when HTTP is disabled.
+func warnTLSWithHTTPPublicURL(cfg *config.Config, logger *log.Logger) {
+	if !cfg.HTTP.Enabled || cfg.HTTP.TLSKeyPath == "" || cfg.HTTP.TLSCertPath == "" {
+		return
+	}
+	u, err := url.Parse(cfg.HTTP.PublicURL)
+	if err != nil || u.Scheme != "http" {
+		return
+	}
+	listenHost, listenPort, err := net.SplitHostPort(cfg.HTTP.ListenAddr)
+	if err != nil {
+		return
+	}
+	publicPort := u.Port()
+	if publicPort == "" {
+		publicPort = "80"
+	}
+	if publicPort != listenPort {
+		return
+	}
+	if ip := net.ParseIP(listenHost); listenHost != "" && (ip == nil || !ip.IsUnspecified()) {
+		if !strings.EqualFold(u.Hostname(), listenHost) {
+			return
+		}
+	}
+	logger.Warn("HTTP is served over TLS but http.public_url is http://; clone URLs and LFS links will not work for clients",
+		"setting", "http.public_url", "value", cfg.HTTP.PublicURL, "recommended", "https://")
 }
 
 // ensureDefaultRepo creates the repo named by cfg.DefaultRepo if it does not
