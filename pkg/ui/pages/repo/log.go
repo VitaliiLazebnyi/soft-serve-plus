@@ -136,8 +136,11 @@ func NewLog(c *common.Common) *Log {
 
 // Path implements Pane.
 func (l *Log) Path() string {
-	switch l.activeView {
-	case logViewCommits:
+	switch {
+	case l.activeView == logViewCommits,
+		// A page of the commit list loads: no commit is open, so back
+		// leaves the repository and cancels the load.
+		l.activeView == logViewLoading && l.selectedCommit == nil:
 		return ""
 	default:
 		return "diff" // any non-empty path: a commit's diff is open
@@ -493,7 +496,10 @@ func (l *Log) StatusBarInfo() string {
 }
 
 func (l *Log) goBack() {
-	if l.activeView == logViewDiff {
+	// A commit that is still loading or rendering goes back too: the user
+	// must not have to wait for it to open before leaving it.
+	if l.activeView == logViewDiff || l.activeView == logViewLoading && l.selectedCommit != nil {
+		l.diffLoad.Stop()
 		l.activeView = logViewCommits
 		l.selectedCommit = nil
 		l.clearDiff()
