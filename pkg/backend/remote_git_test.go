@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -183,5 +186,59 @@ func TestRunRemoteGitIgnoresOperatorHooks(t *testing.T) {
 	t.Setenv("GIT_CONFIG_VALUE_0", hooks)
 	if err := RunRemoteGit(t.Context(), dir, nil, "symbolic-ref", "HEAD", "refs/heads/other"); err != nil {
 		t.Fatalf("RunRemoteGit: %v", err)
+	}
+}
+
+// The server account's own git configuration and ~/.netrc do not apply to a
+// remote: a global alias, its credential helper and the .netrc entry for the
+// remote's host are all out of reach of the git that RunRemoteGit runs.
+func TestRunRemoteGitIgnoresAccountConfig(t *testing.T) {
+	home := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "helper-ran")
+	helper := filepath.Join(t.TempDir(), "helper.sh")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "[credential]\n\thelper = " + helper + "\n[alias]\n\tprobe = !touch " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".netrc"), []byte("machine 127.0.0.1 login netrcuser password netrcpass\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	// The global alias is not defined for the command.
+	if err := RunRemoteGit(t.Context(), t.TempDir(), nil, "probe"); err == nil {
+		t.Error("git ran an alias of the account's global configuration")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("alias of the account's global configuration ran")
+	}
+
+	var gotAuth atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			gotAuth.Store(true)
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	// git asks the helper only after a 401 challenge, and curl sends .netrc
+	// credentials at once or on that challenge; either shows here.
+	err := RunRemoteGit(t.Context(), t.TempDir(), nil, "ls-remote", "--", srv.URL+"/x.git")
+	if err == nil {
+		t.Fatal("ls-remote succeeded against a server that wants credentials")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the account's credential helper ran")
+	}
+	if gotAuth.Load() {
+		t.Error("credentials from the account's .netrc or helper were sent")
 	}
 }
