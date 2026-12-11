@@ -42,11 +42,18 @@ jobs:
         run: go build ./...
       - name: Test
         run: go test ./...
-      # third_party/git-module is its own module, so go test ./... skips it.
-      # Its tests build temporary repositories in both object formats and
-      # need no network access.
+      # third_party/git-module is its own module, so go vet, go test ./... and
+      # the root lint never reach it. Its tests build temporary repositories
+      # in both object formats and need no network access. The race detector
+      # needs cgo, which the Windows runner does not promise, so it runs
+      # where the root repository's race tests do.
+      - name: Vet the git-module fork
+        run: go vet -C third_party/git-module ./...
       - name: Test the git-module fork
-        run: go test -C third_party/git-module .
+        run: go test -C third_party/git-module ./...
+      - name: Test the git-module fork with the race detector
+        if: ${{ runner.os != 'Windows' }}
+        run: go test -C third_party/git-module -race ./...
       # cmd/soft/serve and pkg/webhook have files behind the webhooktest
       # build tag, which only the testscript harness builds soft with: the
       # test stop endpoint and its tests, and the webhook test dialer. One
