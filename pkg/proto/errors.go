@@ -42,6 +42,9 @@ var (
 	ErrLookupFailed = errors.New("lookup failed")
 	// ErrRepoNotFound is returned when a repository is not found.
 	ErrRepoNotFound = errors.New("repository not found")
+	// ErrInvalidObjectFormat is returned for a repository object format
+	// that is not sha1 or sha256.
+	ErrInvalidObjectFormat = errors.New("invalid object format")
 	// ErrRepoExist is returned when a repository already exists.
 	ErrRepoExist = errors.New("repository already exists")
 	// ErrUserNotFound is returned when a user is not found.

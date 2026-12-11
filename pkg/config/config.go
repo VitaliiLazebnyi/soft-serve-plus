@@ -349,6 +349,13 @@ type Config struct {
 	// behaviour: such repositories are public.
 	DefaultPrivate bool `env:"DEFAULT_PRIVATE" yaml:"default_private"`
 
+	// DefaultObjectFormat is the hash algorithm of repositories created
+	// empty: repo create without --object-format, push-to-create and
+	// default_repo. "sha1" (the default) or "sha256". An imported
+	// repository keeps the format of its source. Existing repositories are
+	// not converted: git cannot change a repository's format.
+	DefaultObjectFormat string `env:"DEFAULT_OBJECT_FORMAT" yaml:"default_object_format"`
+
 	// DefaultRepo is a repository name to create on boot if it does not
 	// already exist. Leave empty to disable.
 	DefaultRepo string `env:"DEFAULT_REPO" yaml:"default_repo"`
@@ -469,6 +476,7 @@ func (c *Config) Environ() []string {
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_ADMIN_ONLY_CREATE=%t", c.AdminOnlyCreate))
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_MAX_REPOS_PER_USER=%d", c.MaxReposPerUser))
 	envs = append(envs, fmt.Sprintf("SOFT_SERVE_DEFAULT_PRIVATE=%t", c.DefaultPrivate))
+	envs = append(envs, fmt.Sprintf("SOFT_SERVE_DEFAULT_OBJECT_FORMAT=%s", c.DefaultObjectFormat))
 
 	return envs
 }
@@ -1056,7 +1064,20 @@ func (c *Config) resolvePaths() {
 }
 
 // check rejects values the server cannot use.
+// Repository object formats, the hash algorithm of a repository.
+const (
+	ObjectFormatSHA1   = "sha1"
+	ObjectFormatSHA256 = "sha256"
+)
+
 func (c *Config) check() error {
+	switch c.DefaultObjectFormat {
+	case "":
+		c.DefaultObjectFormat = ObjectFormatSHA1
+	case ObjectFormatSHA1, ObjectFormatSHA256:
+	default:
+		return fmt.Errorf("default_object_format: %q is not %s or %s", c.DefaultObjectFormat, ObjectFormatSHA1, ObjectFormatSHA256)
+	}
 	// db.Open takes only these, so a mistyped driver fails here, with the
 	// setting named, rather than when the database is opened.
 	if c.DB.Driver != "sqlite" && c.DB.Driver != "postgres" {

@@ -55,10 +55,12 @@ func (r *Repository) BlameFile(rev, file string) (*Blame, error) {
 	blame := &Blame{lines: make([]*Commit, 0, len(lines))}
 	seen := make(map[string]*Commit)
 	for _, line := range lines {
-		if len(line) < 40 {
+		// The line starts with the commit ID, 40 or 64 digits, then a space.
+		sp := bytes.IndexByte(line, ' ')
+		if sp < 40 {
 			break
 		}
-		id := line[:40]
+		id := line[:sp]
 		// The earliest commit is marked with a leading "^".
 		if id[0] == '^' {
 			id = id[1:]

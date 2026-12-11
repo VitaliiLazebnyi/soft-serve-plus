@@ -4768,3 +4768,54 @@ func TestAboutRepoOwnerLookupFailureLogged(t *testing.T) {
 		t.Fatal("not true: strings.Contains(logs.String(), \"about repository's owner\")")
 	}
 }
+
+// TestCreateRepositoryObjectFormat checks that a repository is created with
+// the object format asked for, the server's default_object_format without
+// one, and that an unknown format is refused before anything is created.
+func TestCreateRepositoryObjectFormat(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := context.Background()
+	admin, err := be.User(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	format := func(name string) string {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, "git", "-C", be.repoPath(name), "rev-parse", "--show-object-format").Output()
+		if err != nil {
+			t.Fatalf("rev-parse in %s: %v", name, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	for name, f := range map[string]string{"r256": "sha256", "r1": "sha1", "rdefault": ""} {
+		if _, err := be.CreateRepository(ctx, name, admin, proto.RepositoryOptions{ObjectFormat: f}); err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+	}
+	for name, want := range map[string]string{"r256": "sha256", "r1": "sha1", "rdefault": "sha1"} {
+		if got := format(name); got != want {
+			t.Errorf("%s: object format %q, want %q", name, got, want)
+		}
+	}
+
+	cfg.DefaultObjectFormat = config.ObjectFormatSHA256
+	if _, err := be.CreateRepository(ctx, "rdefault256", admin, proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := format("rdefault256"); got != "sha256" {
+		t.Errorf("rdefault256: object format %q, want sha256", got)
+	}
+
+	_, err = be.CreateRepository(ctx, "bad", admin, proto.RepositoryOptions{ObjectFormat: "md5"})
+	if !errors.Is(err, proto.ErrInvalidObjectFormat) {
+		t.Fatalf("create with md5: %v, want ErrInvalidObjectFormat", err)
+	}
+	if be.repoPathExists("bad") {
+		t.Fatal("a refused create left a repository directory behind")
+	}
+	if _, err := be.Repository(ctx, "bad"); !errors.Is(err, proto.ErrRepoNotFound) {
+		t.Fatalf("Repository(bad) = %v, want ErrRepoNotFound", err)
+	}
+}

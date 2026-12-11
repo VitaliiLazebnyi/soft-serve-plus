@@ -996,6 +996,76 @@ func TestDefaultPrivate(t *testing.T) {
 	}
 }
 
+func TestDefaultObjectFormat(t *testing.T) {
+	// Ignore any value exported in the environment running the tests.
+	t.Setenv("SOFT_SERVE_DEFAULT_OBJECT_FORMAT", "")
+	if err := os.Unsetenv("SOFT_SERVE_DEFAULT_OBJECT_FORMAT"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := parseEnv(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultObjectFormat != ObjectFormatSHA1 {
+		t.Fatalf("DefaultObjectFormat = %q, want sha1", cfg.DefaultObjectFormat)
+	}
+	// Hooks re-read the config from the environment.
+	if !slices.Contains(cfg.Environ(), "SOFT_SERVE_DEFAULT_OBJECT_FORMAT=sha1") {
+		t.Fatal("Environ lacks SOFT_SERVE_DEFAULT_OBJECT_FORMAT=sha1")
+	}
+
+	t.Setenv("SOFT_SERVE_DEFAULT_OBJECT_FORMAT", "sha256")
+	cfg = DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := parseEnv(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultObjectFormat != ObjectFormatSHA256 {
+		t.Fatalf("DefaultObjectFormat = %q, want sha256", cfg.DefaultObjectFormat)
+	}
+	if !slices.Contains(cfg.Environ(), "SOFT_SERVE_DEFAULT_OBJECT_FORMAT=sha256") {
+		t.Fatal("Environ lacks SOFT_SERVE_DEFAULT_OBJECT_FORMAT=sha256")
+	}
+
+	// An empty value in the file means the default.
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("default_object_format: \"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOFT_SERVE_DEFAULT_OBJECT_FORMAT", "")
+	if err := os.Unsetenv("SOFT_SERVE_DEFAULT_OBJECT_FORMAT"); err != nil {
+		t.Fatal(err)
+	}
+	cfg = DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := parseFile(cfg, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultObjectFormat != ObjectFormatSHA1 {
+		t.Fatalf("DefaultObjectFormat = %q, want sha1", cfg.DefaultObjectFormat)
+	}
+
+	for _, bad := range []string{"SHA256", "md5", "sha-256"} {
+		cfg = DefaultConfig()
+		cfg.DataPath = t.TempDir()
+		cfg.DefaultObjectFormat = bad
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "default_object_format") {
+			t.Fatalf("Validate with %q = %v, want a default_object_format error", bad, err)
+		}
+	}
+}
+
 // Docker Compose's list syntax keeps quotes in the value, as in
 // "- SOFT_SERVE_INITIAL_ADMIN_KEYS='ssh-ed25519 AAAA...'". A key or key file
 // path wrapped in one pair of matching quotes is read without them.
@@ -1492,13 +1562,14 @@ func roundTripConfig(t *testing.T) *Config {
 		InitialAdminKeys: []string{
 			"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFxIobhwtfdwN7m1TFt9wx3PsfvcAkISGPxmbmbauST8",
 		},
-		AnonAccess:      &readWrite,
-		AllowKeyless:    &allowKeyless,
-		AdminOnlyCreate: true,
-		MaxReposPerUser: 20,
-		DefaultPrivate:  true,
-		DefaultRepo:     "home",
-		DataPath:        dp,
+		AnonAccess:          &readWrite,
+		AllowKeyless:        &allowKeyless,
+		AdminOnlyCreate:     true,
+		MaxReposPerUser:     20,
+		DefaultPrivate:      true,
+		DefaultObjectFormat: ObjectFormatSHA256,
+		DefaultRepo:         "home",
+		DataPath:            dp,
 	}
 }
 

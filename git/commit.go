@@ -16,10 +16,23 @@ import (
 	"github.com/aymanbagabas/git-module"
 )
 
-// ZeroID is the zero hash.
+// ZeroID is the zero hash of a SHA-1 repository. ZeroIDOf gives the one
+// for a repository's own format.
 const ZeroID = git.EmptyID
 
-var zeroHashPattern = regexp.MustCompile(`^0{40,}$`)
+// ZeroIDSHA256 is the zero hash of a SHA-256 repository.
+const ZeroIDSHA256 = git.EmptyIDSHA256
+
+// ZeroIDOf returns the zero hash as long as id: the SHA-256 one for a
+// 64-digit id, the SHA-1 one otherwise.
+func ZeroIDOf(id string) string {
+	if len(id) == len(ZeroIDSHA256) {
+		return ZeroIDSHA256
+	}
+	return ZeroID
+}
+
+var zeroHashPattern = regexp.MustCompile(`^(0{40}|0{64})$`)
 
 // IsZeroHash returns whether the hash is a zero hash.
 func IsZeroHash(h string) bool {
@@ -163,7 +176,7 @@ func (r *Repository) revisionMissing(rev string) bool {
 // isParseError reports whether err is one of the errors git-module's commit
 // parser returns for a header it cannot read, rather than a failure to run
 // git: a date that is not a date (parseSignature), or a tree, object or
-// parent ID that is not 40 hex digits (NewIDFromString). git itself ignores
+// parent ID that is not 40 or 64 hex digits (NewIDFromString). git itself ignores
 // tree and parent headers after the first ones, so a push accepts those.
 func isParseError(err error) bool {
 	var timeErr *time.ParseError
@@ -172,7 +185,7 @@ func isParseError(err error) bool {
 	return errors.As(err, &timeErr) || errors.As(err, &numErr) ||
 		errors.As(err, &hexErr) || errors.Is(err, hex.ErrLength) ||
 		// git-module has no sentinel for this one (sha1.go).
-		err.Error() == "length must be 40"
+		err.Error() == "length must be 40 or 64"
 }
 
 // logIDs runs git log for rev with opt, as git-module's Log does, and

@@ -1,0 +1,176 @@
+# vi: set ft=conf
+
+# SHA-256 and SHA-1 repositories are served side by side.
+
+# convert crlf to lf on windows
+[windows] dos2unix commit256.txt
+
+# fixed names and dates (the harness sets the email), so the commit hashes
+# are stable
+env GIT_AUTHOR_NAME='A U Thor'
+env GIT_AUTHOR_DATE='2020-01-02T03:04:05Z'
+env GIT_COMMITTER_NAME='A U Thor'
+env GIT_COMMITTER_DATE='2020-01-02T03:04:05Z'
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# an unknown format is refused, and nothing is created
+! soft repo create bad --object-format md5
+stderr 'invalid object format'
+! soft repo info bad
+
+# create a SHA-256 repository and a SHA-1 one
+soft repo create r256 --object-format sha256
+soft repo create r1 --object-format sha1
+soft repo create rdefault
+
+# a SHA-256 clone pushes to the SHA-256 repository
+git clone ssh://localhost:$SSH_PORT/r256 r256
+exec git -C r256 rev-parse --show-object-format
+stdout '^sha256$'
+mkfile ./r256/README.md '# Hello'
+mkdir r256/dir
+mkfile ./r256/dir/file.txt 'line one'
+git -C r256 add -A
+git -C r256 commit -m 'first'
+git -C r256 push origin HEAD
+git -C r256 checkout -b feature
+mkfile ./r256/feature.txt 'feature'
+git -C r256 add -A
+git -C r256 commit -m 'second'
+git -C r256 push origin feature
+git -C r256 tag v1
+git -C r256 push origin v1
+
+# browse it
+soft repo branch list r256
+stdout '^feature$'
+stdout '^master$'
+soft repo tag list r256
+stdout '^v1$'
+soft repo tree r256
+stdout '^drwxrwxrwx\s+-\s+dir$'
+stdout '^-rw-r--r--\s+7 B\s+README.md$'
+soft repo tree r256 dir
+stdout 'file.txt'
+soft repo blob r256 README.md
+stdout '# Hello'
+soft repo blob r256 dir/file.txt
+stdout 'line one'
+soft repo commit r256 HEAD
+cmp stdout commit256.txt
+soft repo info r256
+stdout 'Default Branch: master'
+
+# delete a branch and a tag of it
+soft repo branch delete r256 feature
+soft repo branch list r256
+! stdout '^feature$'
+soft repo tag delete r256 v1
+soft repo tag list r256
+! stdout .
+
+# clone it over SSH and HTTP; the clones are SHA-256
+git clone ssh://localhost:$SSH_PORT/r256 r256-ssh
+exec git -C r256-ssh rev-parse --show-object-format
+stdout '^sha256$'
+exec git -C r256-ssh log --format=%H -1
+stdout '^[0-9a-f]{64}$'
+git clone http://127.0.0.1:$HTTP_PORT/r256 r256-http
+exec git -C r256-http rev-parse --show-object-format
+stdout '^sha256$'
+
+# a SHA-256 history cannot go into a SHA-1 repository
+! git -C r256 push ssh://localhost:$SSH_PORT/r1 master
+stderr 'hash algorithm'
+
+# the SHA-1 repositories still work
+git clone ssh://localhost:$SSH_PORT/r1 r1
+exec git -C r1 rev-parse --show-object-format
+stdout '^sha1$'
+mkfile ./r1/README.md '# Legacy'
+git -C r1 add -A
+git -C r1 commit -m 'legacy'
+git -C r1 push origin HEAD
+soft repo blob r1 README.md
+stdout '# Legacy'
+git clone ssh://localhost:$SSH_PORT/rdefault rdefault
+exec git -C rdefault rev-parse --show-object-format
+stdout '^sha1$'
+
+# an import keeps the format of its source
+soft repo import imported ssh://git@127.0.0.1:$SSH_PORT/r256
+soft repo commit imported HEAD
+cmp stdout commit256.txt
+soft repo import imported1 ssh://git@127.0.0.1:$SSH_PORT/r1
+git clone ssh://localhost:$SSH_PORT/imported1 imported1
+exec git -C imported1 rev-parse --show-object-format
+stdout '^sha1$'
+
+# stop the server
+stopserver
+ensureservernotrunning SSH_PORT
+
+# with default_object_format sha256, new repositories are SHA-256
+env SOFT_SERVE_DEFAULT_OBJECT_FORMAT=sha256
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+# push-to-create from a SHA-256 clone
+git -C r256 push ssh://localhost:$SSH_PORT/pushed256 master
+soft repo commit pushed256 HEAD
+cmp stdout commit256.txt
+soft repo create plain
+git clone ssh://localhost:$SSH_PORT/plain plain
+exec git -C plain rev-parse --show-object-format
+stdout '^sha256$'
+
+# --object-format sha1 still creates a SHA-1 repository, and the existing
+# SHA-1 repository is unchanged
+soft repo create legacy --object-format sha1
+git clone ssh://localhost:$SSH_PORT/legacy legacy
+exec git -C legacy rev-parse --show-object-format
+stdout '^sha1$'
+soft repo blob r1 README.md
+stdout '# Legacy'
+
+# stop the server
+stopserver
+ensureservernotrunning SSH_PORT
+
+# an unknown default stops the server at startup
+env SOFT_SERVE_DEFAULT_OBJECT_FORMAT=md5
+! exec soft serve
+stderr 'default_object_format: "md5" is not sha1 or sha256'
+
+-- commit256.txt --
+commit 069518cd53a59fe0f1c7d6a6dd7dbe304235bf55b516a77b6f12e3ea54564d83
+Author: A U Thor
+Date:   Thu Jan  2 03:04:05 UTC 2020
+first
+
+
+ README.md    | 1 +
+ dir/file.txt | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000000000000000000000000000..82a881e49144d3383f8a362dab4136fe15eed62bb138284068b3cdf039412c8d
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1 @@
++# Hello
+\ No newline at end of file
+diff --git a/dir/file.txt b/dir/file.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000000000000000000000000000..1cffe54af6560525a51195a259e73f60dc0f42d42f7ae349069f9ed9b9c81977
+--- /dev/null
++++ b/dir/file.txt
+@@ -0,0 +1 @@
++line one
+\ No newline at end of file
+

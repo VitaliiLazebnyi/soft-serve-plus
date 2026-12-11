@@ -35,8 +35,15 @@ func TestTruncate(t *testing.T) {
 // author, each with message msg, and returns its path and head.
 func gitRepoWithCommits(t *testing.T, n int, msg string) (string, string) {
 	t.Helper()
+	return gitRepoWithCommitsFormat(t, n, msg, "")
+}
+
+// gitRepoWithCommitsFormat is gitRepoWithCommits for a repository of the
+// given object format; empty means git's default.
+func gitRepoWithCommitsFormat(t *testing.T, n int, msg, format string) (string, string) {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "repo.git")
-	_, err := git.Init(t.Context(), dir, true)
+	_, err := git.InitFormat(t.Context(), dir, true, format)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +54,11 @@ func gitRepoWithCommits(t *testing.T, n int, msg string) (string, string) {
 	}
 	name := strings.Repeat("n", 1000)
 	email := strings.Repeat("e", 1000) + "@example.com"
-	runGit(t, work, "init", "-q", "-b", "main")
+	initArgs := []string{"init", "-q", "-b", "main"}
+	if format != "" {
+		initArgs = append(initArgs, "--object-format="+format)
+	}
+	runGit(t, work, initArgs...)
 	for range n {
 		runGit(t, work, "-c", "user.name="+name, "-c", "user.email="+email,
 			"commit", "-q", "--allow-empty", "--cleanup=verbatim", "-F", msgFile)
@@ -55,6 +66,48 @@ func gitRepoWithCommits(t *testing.T, n int, msg string) (string, string) {
 	runGit(t, work, "push", "-q", dir, "main")
 	runGit(t, dir, "symbolic-ref", "HEAD", "refs/heads/main")
 	return dir, gitOutput(t, work, "rev-parse", "HEAD")
+}
+
+func TestNewPushEventSHA256(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	path, head := gitRepoWithCommitsFormat(t, 2, "msg", "sha256")
+	if len(head) != 64 {
+		t.Fatalf("head %q is not a SHA-256 ID", head)
+	}
+
+	// A new branch: before is the SHA-256 zero ID.
+	ev, err := e.s.NewPushEvent(e.ctx, e.sender(), e.senderRepo(path), "refs/heads/main", git.ZeroIDSHA256, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.Created || ev.Deleted {
+		t.Fatalf("Created, Deleted = %v, %v; want true, false", ev.Created, ev.Deleted)
+	}
+	if got := len(ev.Commits); got != 2 {
+		t.Fatalf("len(ev.Commits) = %v, want 2", got)
+	}
+	if got := ev.Commits[0].ID; got != head {
+		t.Fatalf("ev.Commits[0].ID = %v, want %v", got, head)
+	}
+	if got := ev.After; got != head {
+		t.Fatalf("ev.After = %v, want %v", got, head)
+	}
+
+	// A deleted branch: after is the zero ID of the branch's own format.
+	ev, err = e.s.NewPushEvent(e.ctx, e.sender(), e.senderRepo(path), "refs/heads/main", head, git.ZeroIDOf(head))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Created || !ev.Deleted {
+		t.Fatalf("Created, Deleted = %v, %v; want false, true", ev.Created, ev.Deleted)
+	}
+	if got := len(ev.Commits); got != 0 {
+		t.Fatalf("len(ev.Commits) = %v, want 0", got)
+	}
+	if got := ev.After; got != git.ZeroIDSHA256 {
+		t.Fatalf("ev.After = %v, want %v", got, git.ZeroIDSHA256)
+	}
 }
 
 func TestNewPushEventCapsCommitText(t *testing.T) {

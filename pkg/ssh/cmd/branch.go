@@ -201,7 +201,7 @@ func (cmds *Commands) branchDeleteCommand() *cobra.Command {
 			// rather than reported as a failed command. The event is built
 			// and sent even if the session ends now, in the background like
 			// the backend's own events.
-			if err := cmds.be.SendBranchTagEvent(ctx, proto.UserFromContext(ctx), rr, git.RefsHeads+branch, branchID, git.ZeroID); err != nil {
+			if err := cmds.be.SendBranchTagEvent(ctx, proto.UserFromContext(ctx), rr, git.RefsHeads+branch, branchID, git.ZeroIDOf(branchID)); err != nil {
 				cmds.logger.Error("branch deleted but webhook event skipped", "err", err, "repo", rr.Name())
 			}
 			return nil

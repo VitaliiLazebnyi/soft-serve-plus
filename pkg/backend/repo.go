@@ -287,6 +287,14 @@ func (d *Backend) createRepository(ctx context.Context, name string, user proto.
 		return nil, err
 	}
 
+	format := opts.ObjectFormat
+	if format == "" {
+		format = d.cfg.DefaultObjectFormat
+	}
+	if format != "" && format != config.ObjectFormatSHA1 && format != config.ObjectFormatSHA256 {
+		return nil, fmt.Errorf("%w: object format %q is not %s or %s", proto.ErrInvalidObjectFormat, format, config.ObjectFormatSHA1, config.ObjectFormatSHA256)
+	}
+
 	rp := d.repoPath(name)
 	if err := claimRepoPath(rp); err != nil {
 		return nil, err
@@ -294,7 +302,7 @@ func (d *Backend) createRepository(ctx context.Context, name string, user proto.
 
 	// The callers log a failure: CreateRepository through clientError, and
 	// openRepoError the case it maps.
-	if _, err := git.Init(ctx, rp, true); err != nil {
+	if _, err := git.InitFormat(ctx, rp, true, format); err != nil {
 		d.removeRepoDir(rp) //nolint:errcheck
 		return nil, openRepoError(d.logger, err, rp)
 	}
@@ -1265,6 +1273,7 @@ var refusals = []error{
 	proto.ErrInvalidRepo,
 	proto.ErrUnauthorized,
 	proto.ErrRepoExist,
+	proto.ErrInvalidObjectFormat,
 	proto.ErrRepoNotFound,
 	proto.ErrRepoLimitReached,
 	proto.ErrAnonymousPrivate,

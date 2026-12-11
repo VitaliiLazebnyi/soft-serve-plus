@@ -14,6 +14,7 @@ func (cmds *Commands) createCommand() *cobra.Command {
 	var description string
 	var projectName string
 	var hidden bool
+	var objectFormat string
 
 	cmd := &cobra.Command{
 		Use:               "create REPOSITORY",
@@ -35,6 +36,9 @@ func (cmds *Commands) createCommand() *cobra.Command {
 				Description: description,
 				ProjectName: projectName,
 				Hidden:      hidden,
+				// Empty without the flag: the server's
+				// default_object_format.
+				ObjectFormat: objectFormat,
 			})
 			if err != nil {
 				return cmds.createFailed(ctx, "create repository", err)
@@ -52,6 +56,7 @@ func (cmds *Commands) createCommand() *cobra.Command {
 	cmd.Flags().StringVarP(&description, "description", "d", "", "set the repository description")
 	cmd.Flags().StringVarP(&projectName, "name", "n", "", "set the project name")
 	cmd.Flags().BoolVarP(&hidden, "hidden", "H", false, "hide the repository from the UI")
+	cmd.Flags().StringVar(&objectFormat, "object-format", "", "hash algorithm of the repository, sha1 or sha256 (default: the server's default_object_format)")
 
 	return cmd
 }

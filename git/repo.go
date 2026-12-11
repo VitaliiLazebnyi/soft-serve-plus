@@ -55,9 +55,15 @@ func newRepository(ctx context.Context, gm *git.Repository, path string, bare bo
 	}
 }
 
-// Init initializes and opens a new git repository. git init and the
-// returned repository run under ctx.
+// Init initializes and opens a new git repository of git's default object
+// format. git init and the returned repository run under ctx.
 func Init(ctx context.Context, path string, bare bool) (*Repository, error) {
+	return InitFormat(ctx, path, bare, "")
+}
+
+// InitFormat is Init for a repository of the given object format, "sha1" or
+// "sha256"; empty means git's default.
+func InitFormat(ctx context.Context, path string, bare bool, objectFormat string) (*Repository, error) {
 	if bare {
 		path = strings.TrimSuffix(path, ".git") + ".git"
 	}
@@ -68,7 +74,7 @@ func Init(ctx context.Context, path string, bare bool) (*Repository, error) {
 		// runs for it, only its own (see HooksPathConfig).
 		opt.Envs = hooksEnv(path)
 	}
-	err := git.Init(path, git.InitOptions{Bare: bare, CommandOptions: opt})
+	err := git.Init(path, git.InitOptions{Bare: bare, ObjectFormat: objectFormat, CommandOptions: opt})
 	if err != nil {
 		return nil, err
 	}
