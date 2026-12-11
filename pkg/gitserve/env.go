@@ -86,3 +86,10 @@ func keepInheritedEnv(kv string) bool {
 	}
 	return false
 }
+
+// ServiceEnv is serviceEnv for callers outside the package that run an
+// operator hook for a request of their own, such as a ref deleted by an SSH
+// command rather than by a push.
+func ServiceEnv(environ, extra []string) []string {
+	return serviceEnv(environ, extra)
+}

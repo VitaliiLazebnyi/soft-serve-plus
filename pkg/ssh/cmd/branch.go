@@ -83,6 +83,11 @@ func (cmds *Commands) branchDefaultCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				// The mirror's HEAD follows the remote's, as its branches
+				// do, and the next sync would undo this change.
+				if rr.IsMirror() {
+					return proto.ErrMirrorReadOnly
+				}
 
 				branch := args[1]
 				branches, err := r.Branches()
@@ -191,6 +196,10 @@ func (cmds *Commands) branchDeleteCommand() *cobra.Command {
 			branchID, err := r.ShowRefVerify(git.RefsHeads + branch)
 			if err != nil {
 				return cmds.gitFailed(ctx, "read branch", rr.Name(), err)
+			}
+
+			if err := cmds.runDeleteHooks(ctx, rr, git.RefsHeads+branch, branchID); err != nil {
+				return err
 			}
 
 			if err := r.DeleteBranch(branch); err != nil {

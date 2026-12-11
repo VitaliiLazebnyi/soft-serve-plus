@@ -1,0 +1,96 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/charmbracelet/soft-serve/git"
+	"github.com/charmbracelet/soft-serve/internal/termtext"
+	"github.com/charmbracelet/soft-serve/pkg/gitserve"
+	"github.com/charmbracelet/soft-serve/pkg/hooks"
+	"github.com/charmbracelet/soft-serve/pkg/proto"
+)
+
+// errRefHookRejected is returned, wrapped, when an operator hook refuses
+// the deletion of a ref.
+var errRefHookRejected = errors.New("rejected by a hook")
+
+// runDeleteHooks runs the repository's pre-receive and update hooks for the
+// deletion of ref, which holds oldID, as git would for a push that deletes
+// it, and returns an error wrapping errRefHookRejected, with the hook's
+// output, when one of them exits non-zero.
+//
+// `repo branch delete` and `repo tag delete` delete the ref themselves, so
+// without this the hooks an operator uses to protect refs (hooks/update.d/*
+// and the global hooks/update) would apply to a push but not to the
+// command. The scripts run are the ones the server generated, so the
+// hook directories and the global hooks are consulted as for a push, with
+// the same environment. post-receive and post-update are not run: the
+// command sends the webhook event itself.
+func (cmds *Commands) runDeleteHooks(ctx context.Context, rr proto.Repository, ref, oldID string) error {
+	name := proto.SanitizeRepo(rr.Name())
+	dir := hooks.RepoPath(cmds.cfg, name)
+	env := gitserve.ServiceEnv(os.Environ(), append(hooks.Env(cmds.cfg, hooks.Request{
+		Transport: hooks.TransportSSH,
+		Repo:      name,
+		User:      proto.UserFromContext(ctx),
+		PublicKey: proto.PublicKeyFromContext(ctx),
+	}), "GIT_DIR="+dir))
+	newID := git.ZeroIDOf(oldID)
+
+	for _, h := range []struct {
+		name  string
+		args  []string
+		stdin string
+	}{
+		{hooks.PreReceiveHook, nil, oldID + " " + newID + " " + ref + "\n"},
+		{hooks.UpdateHook, []string{ref, oldID, newID}, ""},
+	} {
+		path := filepath.Join(dir, "hooks", h.name)
+		fi, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return cmds.gitFailed(ctx, "stat "+h.name+" hook", rr.Name(), err)
+		}
+		// Git skips a hook that is not executable. Windows has no execute
+		// bit, so there the script is run with sh, as git for Windows does.
+		argv := append([]string{path}, h.args...)
+		if runtime.GOOS == "windows" {
+			argv = append([]string{"sh"}, argv...)
+		} else if fi.Mode()&0o111 == 0 {
+			continue
+		}
+
+		var out bytes.Buffer
+		c := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // the hook script the server generated
+		c.Dir = dir
+		c.Env = env
+		c.Stdin = strings.NewReader(h.stdin)
+		c.Stdout, c.Stderr = &out, &out
+		err = c.Run()
+		var exit *exec.ExitError
+		switch {
+		case err == nil:
+		case errors.As(err, &exit):
+			msg := termtext.Sanitize(strings.TrimSpace(out.String()))
+			cmds.logger.Info("ref deletion rejected by hook", "repo", rr.Name(), "ref", ref, "hook", h.name, "err", err)
+			if msg == "" {
+				return fmt.Errorf("%s: the %s hook exited with an error: %w", ref, h.name, errRefHookRejected)
+			}
+			return fmt.Errorf("%s: the %s hook declined: %s: %w", ref, h.name, msg, errRefHookRejected)
+		default:
+			return cmds.gitFailed(ctx, "run "+h.name+" hook", rr.Name(), err)
+		}
+	}
+	return nil
+}

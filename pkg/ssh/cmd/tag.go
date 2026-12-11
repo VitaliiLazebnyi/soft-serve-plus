@@ -101,6 +101,10 @@ func (cmds *Commands) tagDeleteCommand() *cobra.Command {
 				return cmds.gitFailed(ctx, "read tag", rr.Name(), err)
 			}
 
+			if err := cmds.runDeleteHooks(ctx, rr, git.RefsTags+tag, tagID); err != nil {
+				return err
+			}
+
 			if err := r.DeleteTag(tag); err != nil {
 				return cmds.gitFailed(ctx, "delete tag", rr.Name(), err)
 			}
