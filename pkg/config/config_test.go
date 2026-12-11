@@ -2951,8 +2951,45 @@ func TestFindUnknownEnv(t *testing.T) {
 		"SOFT_SERVE_NO_COLOR=1",
 		"SOFT_SERVE_SSH_LISTEN_ADR=:1",
 		"SOFT_SERVE_SSH_LISTEN_ADR=:2",
+		"SOFT_SERVE_TEST_COVDIR=/cov",
+		"SOFT_SERVE_TEST_BOUNDED=1s",
 	})
 	want := []string{"SOFT_SERVE_DEFAULT_OBJECT_FROMAT", "SOFT_SERVE_SSH_LISTEN_ADR"}
+	if !slices.Equal(got, want) {
+		t.Errorf("findUnknownEnv = %v, want %v", got, want)
+	}
+}
+
+// The variables Kubernetes sets for a Service named soft-serve are not
+// reported, nor are the Docker-style link variables it copies per port. A
+// name that only looks like one is still reported.
+func TestFindUnknownEnvServiceLinks(t *testing.T) {
+	got := findUnknownEnv([]string{
+		"SOFT_SERVE_SERVICE_HOST=10.0.0.1",
+		"SOFT_SERVE_SERVICE_PORT=22",
+		"SOFT_SERVE_SERVICE_PORT_SSH=22",
+		"SOFT_SERVE_SERVICE_PORT_GIT_HTTP=9000",
+		"SOFT_SERVE_PORT=tcp://10.0.0.1:22",
+		"SOFT_SERVE_PORT_22_TCP=tcp://10.0.0.1:22",
+		"SOFT_SERVE_PORT_22_TCP_ADDR=10.0.0.1",
+		"SOFT_SERVE_PORT_22_TCP_PORT=22",
+		"SOFT_SERVE_PORT_22_TCP_PROTO=tcp",
+		"SOFT_SERVE_PORT_53_UDP_ADDR=10.0.0.1",
+		"SOFT_SERVE_SERVICE_HOSTS=10.0.0.1",
+		"SOFT_SERVE_SERVICE_PORTS=22",
+		"SOFT_SERVE_PORT_SSH=22",
+		"SOFT_SERVE_PORT_22_HTTP=22",
+		"SOFT_SERVE_PORT_22_TCP_NAME=x",
+		"SOFT_SERVE_SERVICE_PORT_=x",
+	})
+	want := []string{
+		"SOFT_SERVE_PORT_22_HTTP",
+		"SOFT_SERVE_PORT_22_TCP_NAME",
+		"SOFT_SERVE_PORT_SSH",
+		"SOFT_SERVE_SERVICE_HOSTS",
+		"SOFT_SERVE_SERVICE_PORTS",
+		"SOFT_SERVE_SERVICE_PORT_",
+	}
 	if !slices.Equal(got, want) {
 		t.Errorf("findUnknownEnv = %v, want %v", got, want)
 	}
