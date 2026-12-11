@@ -198,16 +198,18 @@ func TestRenderDiffBounded(t *testing.T) {
 		return c
 	}
 	uitest.WaitIdle(t, syntax.Tokenising)
-	if out := renderDiff(t.Context(), patch, true, spent); strings.Contains(out, "\x1b[") || !strings.Contains(out, "+new") {
+	// The budget is already spent, so the patch must be too big to finish
+	// tokenising before the budget is seen; a tiny one races it.
+	big := strings.Repeat("+a line of added text\n", 200_000)
+	if out := renderDiff(t.Context(), big, true, spent); strings.Contains(out, "\x1b[") || !strings.Contains(out, "+a line of added text") {
 		t.Errorf("over budget: output %q; want the plain patch", out)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	uitest.WaitIdle(t, syntax.Tokenising)
-	// A done context ends the budget; the diff is big enough that the
+	// A done context ends the budget; big is large enough that the
 	// tokenising does not finish first.
-	big := strings.Repeat("+a line of added text\n", 200_000)
 	if out := renderDiff(ctx, big, true, nil); strings.Contains(out, "\x1b[") {
 		t.Errorf("canceled: the diff was coloured")
 	}
