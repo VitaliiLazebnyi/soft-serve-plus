@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -56,6 +57,35 @@ type Model struct {
 	// repoGen counts repository opens. Each open records the value it
 	// started with, and only the newest open is applied.
 	repoGen uint64
+	// openID is the ID of the repository the repository page shows, and
+	// openName the name it was opened by. Both are checked again while the
+	// page is used; see recheckRepoCmd.
+	openID   int64
+	openName string
+	// checkedAt is when access to the open repository was last confirmed,
+	// and checking is set while a check runs.
+	checkedAt time.Time
+	checking  bool
+	// recheckEvery overrides recheckInterval; tests set it.
+	recheckEvery time.Duration
+}
+
+// recheckInterval is how long access to the open repository is trusted
+// without a new check. The repository page reads the repository by path on
+// every load, so without a check a session would keep reading a repository
+// after it was made private, the user was removed from it, or it was
+// deleted and another one created under the same name. Checking on input,
+// at most once per interval, keeps the cost to a lookup every few seconds
+// instead of one per keystroke or render.
+const recheckInterval = 5 * time.Second
+
+// repoCheckMsg is the result of checking access to the open repository. gen
+// is the repoGen the check started with.
+type repoCheckMsg struct {
+	gen  uint64
+	id   int64
+	repo proto.Repository
+	err  error
 }
 
 // repoOpenedMsg is the result of opening a repository the user picked (or the
@@ -199,6 +229,13 @@ func (ui *Model) IsFiltering() bool {
 // Update implements tea.Model.
 func (ui *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	ui.common.Logger.Debugf("msg received: %T", msg)
+	if m, ok := msg.(repoCheckMsg); ok {
+		ui.checking = false
+		msg = ui.applyRepoCheck(m)
+		if msg == nil {
+			return ui, nil
+		}
+	}
 	if m, ok := msg.(repoOpenedMsg); ok {
 		// Only the newest open counts. An older one finished late, for
 		// example after the user picked another repository.
@@ -272,6 +309,12 @@ func (ui *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// one, even after the user left the repository page.
 		cmds = append(cmds, ui.pages[repoPage].Update(msg))
 	case repo.OpenedMsg:
+		ui.openID, ui.openName = 0, msg.Name()
+		if r, ok := msg.(interface{ ID() int64 }); ok {
+			ui.openID = r.ID()
+		}
+		ui.checkedAt = time.Now()
+		ui.checking = false
 		ui.activePage = repoPage
 		// Show the footer on repo page if show all is set.
 		ui.showFooter = ui.footer.ShowAll()
@@ -303,6 +346,9 @@ func (ui *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, ui.openRepoCmd(msg.ID()))
 			}
 		}
+	}
+	if cmd := ui.recheckRepoCmd(msg); cmd != nil {
+		cmds = append(cmds, cmd)
 	}
 	cmds = append(cmds, ui.footer.Update(msg))
 	// A window size message or a code view render has already been
@@ -374,6 +420,70 @@ func (ui *Model) openRepoCmd(rn string) tea.Cmd {
 		r, err := openRepo(ctx, be, user, rn)
 		return repoOpenedMsg{gen: gen, repo: r, err: err}
 	}
+}
+
+// recheckRepoCmd returns a command that checks the user still reads the open
+// repository, and that it is still the repository that was opened, when msg
+// is input on the repository page and the last check is older than
+// recheckInterval. It must be called from Update.
+func (ui *Model) recheckRepoCmd(msg tea.Msg) tea.Cmd {
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.MouseClickMsg:
+	default:
+		return nil
+	}
+	if ui.activePage != repoPage || ui.state != readyState || ui.checking || ui.openName == "" {
+		return nil
+	}
+	every := ui.recheckEvery
+	if every == 0 {
+		every = recheckInterval
+	}
+	if time.Since(ui.checkedAt) < every {
+		return nil
+	}
+	ui.checking = true
+	gen := ui.repoGen
+	ctx := ui.common.Context()
+	be := ui.common.Backend
+	user := proto.UserFromContext(ctx)
+	name := ui.openName
+	return func() tea.Msg {
+		r, err := openRepo(ctx, be, user, name)
+		return repoCheckMsg{gen: gen, id: idOf(r), repo: r, err: err}
+	}
+}
+
+func idOf(r proto.Repository) int64 {
+	if r == nil {
+		return 0
+	}
+	return r.ID()
+}
+
+// applyRepoCheck handles the result of a check. It returns nil when the
+// open repository stays, and otherwise the error to show: the page goes back
+// to the selection page, and the repository's data is dropped, because the
+// repository is gone, no longer readable, or another repository now has its
+// name. A lookup that failed for another reason keeps the page; the next
+// input checks again.
+func (ui *Model) applyRepoCheck(m repoCheckMsg) tea.Msg {
+	if m.gen != ui.repoGen || ui.activePage != repoPage {
+		return nil
+	}
+	if m.err != nil && !errors.Is(m.err, common.ErrMissingRepo) {
+		ui.common.Logger.Error("recheck repository access", "err", m.err)
+		return nil
+	}
+	if m.err == nil && m.id == ui.openID {
+		ui.checkedAt = time.Now()
+		return nil
+	}
+	// Loads still running for the old repository must not be applied.
+	ui.repoGen++
+	ui.openName, ui.openID = "", 0
+	ui.activePage = selectionPage
+	return common.ErrorMsg{Err: common.ErrMissingRepo}
 }
 
 // openRepo opens repository rn for user, the session user. An admin key on
