@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -816,7 +817,15 @@ var otherEnv = []string{
 	"SOFT_SERVE_DB_DATA_SOURCE",
 	"SOFT_SERVE_TEST_WEBHOOK_ADDR",
 	"SOFT_SERVE_TEST_WEBHOOK_MAX_DELIVERIES",
+	"SOFT_SERVE_TEST_BOUNDED",
+	"SOFT_SERVE_TEST_COVDIR",
 }
+
+// serviceLinkEnv matches the variables Kubernetes writes into the environment
+// of every container in a namespace for a Service named soft-serve: the
+// service's host and port, each named port, and the Docker-style link
+// variables per port. They are not settings, so they are not reported.
+var serviceLinkEnv = regexp.MustCompile(`^SOFT_SERVE_(SERVICE_HOST|SERVICE_PORT(_[A-Z0-9_]+)?|PORT|PORT_[0-9]+_(TCP|UDP|SCTP)(_ADDR|_PORT|_PROTO)?)$`)
 
 // settingEnvNames adds to names the variable of each field of t with an env
 // tag, found as the env parser does: the prefix, then the envPrefix of each
@@ -850,9 +859,10 @@ func findUnknownEnv(environ []string) []string {
 		if !strings.HasPrefix(name, "SOFT_SERVE_") {
 			continue
 		}
-		if _, ok := known[name]; !ok {
-			unknown = append(unknown, name)
+		if _, ok := known[name]; ok || serviceLinkEnv.MatchString(name) {
+			continue
 		}
+		unknown = append(unknown, name)
 	}
 	slices.Sort(unknown)
 	return slices.Compact(unknown)
