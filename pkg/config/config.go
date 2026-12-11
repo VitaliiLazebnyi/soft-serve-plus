@@ -1051,6 +1051,15 @@ func (c *Config) UnboundedTimeouts() []string {
 	return names
 }
 
+// MinGitIdleTimeout is the shortest idle_timeout, in seconds, that lets an
+// ordinary git daemon fetch through: the default, which is also the HTTP
+// server's. A client pauses between its requests, such as between ls-refs
+// and fetch, and upload-pack counts objects before it writes anything, so a
+// shorter idle timeout closes a normal fetch mid-request. Servers started
+// before the default became 60 wrote 3 to config.yaml, which does that, and
+// the file is never rewritten.
+const MinGitIdleTimeout = 60
+
 // DefaultConfig returns the default Config: the values config.yaml holds,
 // and the data path. The other paths are relative to the data directory and
 // use forward slashes, as config.yaml does; Validate joins them to the data
