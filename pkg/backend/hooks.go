@@ -177,6 +177,9 @@ func (d *Backend) queuePushEvents(ctx context.Context, repo proto.Repository, us
 	case enqueueRepoFull:
 		d.logger.Error("push webhook events dropped: repository has too many pending deliveries", "repo_id", repo.ID(), "refs", len(refs), "pending", maxRepoDeliveries)
 		reason = errRepoDeliveriesFull
+	case enqueueOwnerFull:
+		d.logger.Error("push webhook events dropped: owner has too many queued deliveries", "repo_id", repo.ID(), "refs", len(refs), "owner_id", repo.UserID(), "queued", maxOwnerQueuedDeliveries)
+		reason = errOwnerDeliveriesFull
 	}
 	if reason != nil {
 		// As for other events, a dropped event is recorded so it can be

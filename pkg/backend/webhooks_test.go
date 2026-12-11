@@ -3026,6 +3026,47 @@ func TestDeliveryQueueCapsRunningPerOwner(t *testing.T) {
 	}
 }
 
+// One owner's repositories never hold more than their share of the queue, so
+// another owner's events are still queued when the first owner's receivers
+// stall, and the room is given back as the first owner's deliveries run.
+func TestDeliveryQueueCapsQueuedPerOwner(t *testing.T) {
+	t.Parallel()
+	q := newDeliveryQueue(1, 10, log.New(io.Discard))
+	q.maxOwnerQueued = 4
+	started := make(chan struct{}, 20)
+	release := make(chan struct{})
+	// The only sender is taken by owner 7, whose other events queue.
+	if got := q.enqueue(7, 1, blocker(started, release)); got != enqueued {
+		t.Fatalf("q.enqueue(7, 1, blocker(started, release)) = %v, want %v", got, enqueued)
+	}
+	<-started
+	for i := 0; i < 4; i++ {
+		repo := int64(1 + i%2)
+		if got := q.enqueue(7, repo, func() {}); got != enqueued {
+			t.Fatalf("q.enqueue(7, %d, func() {}) #%d = %v, want %v", repo, i, got, enqueued)
+		}
+	}
+	if got := q.enqueue(7, 3, func() {}); got != enqueueOwnerFull {
+		t.Fatalf("q.enqueue(7, 3, func() {}) = %v, want %v", got, enqueueOwnerFull)
+	}
+	if got := q.enqueue(8, 4, func() {}); got != enqueued {
+		t.Fatalf("q.enqueue(8, 4, func() {}) = %v, want %v", got, enqueued)
+	}
+	// Owner 0 is not limited.
+	if got := q.enqueue(0, 5, func() {}); got != enqueued {
+		t.Fatalf("q.enqueue(0, 5, func() {}) = %v, want %v", got, enqueued)
+	}
+
+	close(release)
+	_, finished := q.close()
+	<-finished
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if got := len(q.ownerQ); got != 0 {
+		t.Fatalf("len(q.ownerQ) = %v, want %v", got, 0)
+	}
+}
+
 // deliveryErrors returns the request errors of the deliveries recorded for
 // the webhook, oldest first.
 func (e whEnv) deliveryErrors(t *testing.T, hookID int64) []string {
