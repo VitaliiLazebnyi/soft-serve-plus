@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/config"
 )
 
@@ -144,7 +145,7 @@ func parseRefs(r io.Reader) ([]HookArg, error) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 3 || !isObjectID(fields[0]) || !isObjectID(fields[1]) {
+		if len(fields) != 3 || !git.IsObjectID(fields[0]) || !git.IsObjectID(fields[1]) {
 			errs = append(errs, fmt.Errorf("%w: %q", errBadRefLine, line))
 			continue
 		}
@@ -154,17 +155,4 @@ func parseRefs(r io.Reader) ([]HookArg, error) {
 		errs = append(errs, fmt.Errorf("read push refs file: %w", err))
 	}
 	return refs, errors.Join(errs...)
-}
-
-// isObjectID reports whether s is a SHA-1 or SHA-256 object ID in hex.
-func isObjectID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }

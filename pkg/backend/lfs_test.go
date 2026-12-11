@@ -1606,3 +1606,20 @@ func TestStoreRepoMissingLFSObjectsBatchLookup(t *testing.T) {
 		t.Fatalf("second sync: %d batch, %d single lookups, want 2 and none in total", cs.batch, cs.single)
 	}
 }
+
+// TestReadScannedRefsRejectsUpperCaseID checks that a saved tip in upper-case
+// hex makes the file unusable, so the next sync scans the whole history
+// rather than trusting an ID that git never writes.
+func TestReadScannedRefsRejectsUpperCaseID(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), lfsScannedRefsFile)
+	if err := writeScannedRefs(file, []string{strings.Repeat("a", 40)}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(strings.Repeat("A", 40)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if tips, _ := readScannedRefs(file); tips != nil {
+		t.Errorf("readScannedRefs() tips = %v, want nil for an upper-case ID", tips)
+	}
+}
