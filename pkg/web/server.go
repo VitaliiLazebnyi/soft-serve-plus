@@ -38,6 +38,8 @@ type server struct {
 	// requestLimits. The router bounds the time of every request; see
 	// requestDeadlines.
 	limits *requestLimits
+	// ready caches the database ping /readyz answers with.
+	ready readiness
 
 	// runService runs a service RPC's git. A test stands in for git with
 	// it, as for a push whose client went away after its refs were
