@@ -1,12 +1,12 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	gansi "charm.land/glamour/v2/ansi"
 	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/internal/termtext"
 	"github.com/charmbracelet/soft-serve/pkg/access"
@@ -80,7 +80,7 @@ func (cmds *Commands) commitCommand() *cobra.Command {
 			// carry.
 			patch = termtext.Sanitize(patch)
 			statsLine := renderStats(diff, commonStyle, color)
-			diffLine := renderDiff(patch, color)
+			diffLine := renderDiff(cmd.Context(), patch, color, cmds.commitBudget)
 
 			if patchOnly {
 				cmd.Println(
@@ -124,30 +124,21 @@ func (cmds *Commands) commitCommand() *cobra.Command {
 	return cmd
 }
 
-func renderDiff(patch string, color bool) string {
-	c := patch
-
-	if color {
-		var s strings.Builder
-		var pr strings.Builder
-
-		diffChroma := &gansi.CodeBlockElement{
-			Code:     patch,
-			Language: "diff",
-		}
-
-		err := diffChroma.Render(&pr, syntax.StyleRenderer())
-
-		if err != nil {
-			s.WriteString("\n" + err.Error())
-		} else {
-			s.WriteString("\n" + pr.String())
-		}
-
-		c = s.String()
+// renderDiff colours patch, which is already sanitised. Colouring is bounded
+// as blob --color's is, by syntax.Highlight's time and token budgets and its
+// tokenising slots, and it stops when ctx is done; a patch that is over
+// budget, or that arrives when no slot is free, is returned plain.
+func renderDiff(ctx context.Context, patch string, color bool, budget syntax.Budget) string {
+	if !color {
+		return patch
 	}
-
-	return c
+	budget, stop := syntax.WithContext(ctx, budget)
+	defer stop()
+	out, ok := syntax.Highlight(syntax.StyleConfig(), "commit.diff", patch, false, budget)
+	if !ok {
+		return "\n" + patch
+	}
+	return "\n" + out
 }
 
 func renderStats(diff *git.Diff, commonStyle *styles.Styles, color bool) string {
