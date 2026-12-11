@@ -469,6 +469,9 @@ lfs:
   enabled: true
   # Enable Git LFS over SSH (the git-lfs-transfer protocol).
   ssh_enabled: false
+  # The largest LFS object, in bytes, that an upload may have, over HTTP and
+  # SSH; a larger one is refused. 0 means no limit. The default is 5 GiB.
+  max_object_size: 5368709120
 
 # Cron job configuration
 jobs:
@@ -575,6 +578,7 @@ merged with the file's keys instead. Here are some examples:
 - `SOFT_SERVE_GIT_MAX_CONNECTIONS`, `SOFT_SERVE_GIT_MAX_CONNECTIONS_PER_IP`: How many git daemon connections are open at once, in total (default `32`, at least 1) and from one client address (default `8`, one IPv4 address or one IPv6 /64); more are refused with "too many connections". `0` means no per-address limit. Loopback clients (127.0.0.0/8, `::1`) have no per-address limit. Behind a TCP proxy that connects from a non-loopback address, such as another host or another container, every client has the proxy's address and all share 8: set the per-address limit to `0` there and limit clients at the proxy. The per-address limit stops one address from taking every connection; four addresses together still can, at the defaults
 - `SOFT_SERVE_SSH_MAX_TIMEOUT`, `SOFT_SERVE_GIT_MAX_TIMEOUT`: Seconds an SSH or git daemon connection may last in all (default `21600`, 6 hours). `0` means no limit
 - `SOFT_SERVE_HTTP_MAX_TIMEOUT`, `SOFT_SERVE_HTTP_IDLE_TIMEOUT`: Seconds an HTTP request may take in all (default `21600`, 6 hours) or go without reading the request body or writing the response (default `60`). `0` means no limit
+- `SOFT_SERVE_LFS_MAX_OBJECT_SIZE`: The largest LFS object, in bytes, that an upload may have, over HTTP and SSH (default `5368709120`, 5 GiB). An upload batch marks a larger object with a 413 error and an upload of one is refused with 413; over SSH the command fails. `0` means no limit. An older `config.yaml` has no `lfs.max_object_size` key, so the default applies after an upgrade
 - `SOFT_SERVE_HTTP_MAX_CONNECTIONS`, `SOFT_SERVE_HTTP_MAX_CONNECTIONS_PER_IP`: How many git or LFS requests over HTTP are served at once, in total (default `64`) and from one client address (default `16`); more get 503. `0` means no limit. Loopback clients (127.0.0.0/8, `::1`) have no per-address limit, so a reverse proxy on the same host is bound only by the total. Behind a reverse proxy that connects from a non-loopback address, such as another host or another container, every client has the proxy's address and all share 16: set the per-address limit to `0` there and limit clients at the proxy. The per-address limit stops one address from taking every slot; four addresses together still can, at the defaults
 - Upgrading: `config.yaml` is written only on first start, so a server upgraded from a version whose `max_timeout` default was `0` keeps `max_timeout: 0` for SSH, the git daemon and HTTP; the server logs a warning at startup for each enabled server whose `max_timeout` is `0`. An older `config.yaml` has no `http.max_connections_per_ip` or `git.max_connections_per_ip` key, so the defaults of `16` and `8` apply after the upgrade; set them to `0` behind a proxy that connects from a non-loopback address
 - `SOFT_SERVE_ANON_ACCESS`: Overrides the `anon-access` setting (see [Authentication](#authentication))

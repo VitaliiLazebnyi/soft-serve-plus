@@ -1309,3 +1309,31 @@ func TestLFSLockBackendMirrorRefusesCreate(t *testing.T) {
 		t.Errorf("Create: got %v, want ErrForbidden wrapping ErrMirrorReadOnly", err)
 	}
 }
+
+// An object over lfs.max_object_size is refused by an upload batch and by an
+// upload, which stores nothing; 0 lifts the limit.
+func TestLFSTransferMaxObjectSize(t *testing.T) {
+	t.Parallel()
+	const content = "hello lfs"
+	oid := oidOf(content)
+	size := int64(len(content))
+
+	tr, _ := newLFSUploadTransfer(t)
+	tr.cfg.LFS.MaxObjectSize = size - 1
+	_, err := tr.Batch(lfs.OperationUpload, []transfer.BatchItem{{Pointer: transfer.Pointer{Oid: oid, Size: size}}}, nil)
+	if !errors.Is(err, transfer.ErrForbidden) {
+		t.Errorf("Batch: got %v, want ErrForbidden", err)
+	}
+	err = tr.Upload(oid, size, strings.NewReader(content), nil)
+	if !errors.Is(err, transfer.ErrForbidden) {
+		t.Fatalf("Upload: got %v, want ErrForbidden", err)
+	}
+	if _, err := os.Stat(lfsObjectPath(tr.cfg, oid)); !os.IsNotExist(err) {
+		t.Errorf("object stored over the limit (stat err: %v)", err)
+	}
+
+	tr.cfg.LFS.MaxObjectSize = 0
+	if err := tr.Upload(oid, size, strings.NewReader(content), nil); err != nil {
+		t.Errorf("Upload without a limit: %v", err)
+	}
+}
