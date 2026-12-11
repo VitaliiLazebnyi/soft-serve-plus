@@ -21,9 +21,9 @@ func (cmds *Commands) deleteCommand() *cobra.Command {
 			// A server admin may delete a row with no repository
 			// directory, which only the name can reach.
 			if rr == nil {
-				return be.DeleteRepository(ctx, proto.UserFromContext(ctx), repoArg(args))
+				return cmds.clientError(ctx, "delete repository", be.DeleteRepository(ctx, proto.UserFromContext(ctx), repoArg(args)))
 			}
-			return be.DeleteResolvedRepository(ctx, proto.UserFromContext(ctx), rr)
+			return cmds.clientError(ctx, "delete repository", be.DeleteResolvedRepository(ctx, proto.UserFromContext(ctx), rr))
 		}),
 	}
 

@@ -42,7 +42,7 @@ func (cmds *Commands) SettingsCommand() *cobra.Command {
 						return err
 					}
 					if err := be.SetAllowKeyless(ctx, v); err != nil {
-						return err
+						return cmds.clientError(ctx, "set allow-keyless", err)
 					}
 					warnIfAllowKeylessOverridden(cmd, cfg)
 				}
@@ -76,7 +76,7 @@ func (cmds *Commands) SettingsCommand() *cobra.Command {
 						return fmt.Errorf("invalid access level: %s. Please choose one of the following: %s", args[0], als)
 					}
 					if err := be.SetAnonAccess(ctx, al); err != nil {
-						return err
+						return cmds.clientError(ctx, "set anon-access", err)
 					}
 					warnIfAnonAccessOverridden(cmd, cfg)
 				}
