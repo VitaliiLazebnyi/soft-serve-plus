@@ -99,7 +99,10 @@ func gitServiceHandler(ctx context.Context, svc Service, scmd ServiceCommand) er
 	// after the connection's slot is freed. They run in a process group of
 	// their own: closing the input is tried first, as it lets an idle one
 	// exit by itself, then the group gets SIGTERM after groupTermDelay and
-	// SIGKILL once git was waited for. receive-pack keeps to closing its
+	// SIGKILL shortly before WaitDelay would kill git alone, while git is
+	// still unreaped: once it was waited for, its pid, which names the group,
+	// may belong to an unrelated process, so the group is not signalled then.
+	// receive-pack keeps to closing its
 	// input: it exits on the end of it and cleans up its quarantine
 	// directory, and a signal to the group would also stop the hooks it
 	// runs mid-update.
@@ -107,7 +110,7 @@ func gitServiceHandler(ctx context.Context, svc Service, scmd ServiceCommand) er
 	if group {
 		ownProcessGroup(cmd)
 	}
-	var termTimer atomic.Pointer[time.Timer]
+	var termTimer, killTimer atomic.Pointer[time.Timer]
 	cmd.Cancel = func() error {
 		cancelled.Store(true)
 		if stdin != nil {
@@ -117,6 +120,11 @@ func gitServiceHandler(ctx context.Context, svc Service, scmd ServiceCommand) er
 			termTimer.Store(time.AfterFunc(groupTermDelay, func() {
 				terminateGroup(cmd) //nolint: errcheck
 			}))
+			if d := cmd.WaitDelay; d > 0 {
+				killTimer.Store(time.AfterFunc(d-d/5, func() {
+					killGroup(cmd)
+				}))
+			}
 		}
 		return nil
 	}
@@ -197,13 +205,13 @@ func gitServiceHandler(ctx context.Context, svc Service, scmd ServiceCommand) er
 	}()
 
 	err = cmd.Wait()
-	if group && cancelled.Load() {
-		// git is gone, killed after WaitDelay if it did not exit; its
-		// helpers may not be.
-		if t := termTimer.Load(); t != nil {
+	// git is reaped: the group must not be signalled any more, see
+	// signalGroup. A helper it left behind ends when its output pipe, whose
+	// read end is closed below, breaks.
+	for _, t := range []*atomic.Pointer[time.Timer]{&termTimer, &killTimer} {
+		if t := t.Load(); t != nil {
 			t.Stop()
 		}
-		killGroup(cmd)
 	}
 	// Ensure all of git's output is written before returning. Stdin is
 	// joined after that, see joinStdin.
