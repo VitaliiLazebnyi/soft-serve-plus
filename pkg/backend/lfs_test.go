@@ -20,8 +20,10 @@ import (
 	"charm.land/log/v2"
 	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/db"
+	"github.com/charmbracelet/soft-serve/pkg/db/models"
 	"github.com/charmbracelet/soft-serve/pkg/lfs"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
+	"github.com/charmbracelet/soft-serve/pkg/store"
 )
 
 // fakeLFSClient serves every requested object from memory and records which
@@ -1551,5 +1553,56 @@ func TestLFSSyncBatches(t *testing.T) {
 	} // an empty batch asks for nothing
 	if got := len(client.batches); got != 3 {
 		t.Fatalf("len(client.batches) = %v, want %v", got, 3)
+	}
+}
+
+// lfsLookupCountingStore counts the LFS object lookups.
+type lfsLookupCountingStore struct {
+	store.Store
+	single, batch int
+	batchOids     int
+}
+
+func (s *lfsLookupCountingStore) GetLFSObjectByOid(ctx context.Context, h db.Handler, repoID int64, oid string) (models.LFSObject, error) {
+	s.single++
+	return s.Store.GetLFSObjectByOid(ctx, h, repoID, oid)
+}
+
+func (s *lfsLookupCountingStore) GetLFSObjectsByOids(ctx context.Context, h db.Handler, repoID int64, oids []string) ([]models.LFSObject, error) {
+	s.batch++
+	s.batchOids += len(oids)
+	return s.Store.GetLFSObjectsByOids(ctx, h, repoID, oids)
+}
+
+// TestStoreRepoMissingLFSObjectsBatchLookup verifies that the pointers are
+// looked up with one query for all of them, not one query each, and that
+// objects that are on disk but not recorded still get recorded.
+func TestStoreRepoMissingLFSObjectsBatchLookup(t *testing.T) {
+	t.Parallel()
+	const objects = 30
+	lt := newLFSTest(t, objects)
+	cs := &lfsLookupCountingStore{Store: lt.be.store}
+	lt.be.store = cs
+
+	if err := lt.store(); err != nil {
+		t.Fatal(err)
+	}
+	if cs.batch != 1 || cs.batchOids != objects {
+		t.Fatalf("first sync: %d batch lookups of %d oids, want 1 of %d", cs.batch, cs.batchOids, objects)
+	}
+	if cs.single > 0 {
+		t.Fatalf("first sync: %d single lookups, want none", cs.single)
+	}
+
+	// Everything is recorded now, so another sync downloads nothing.
+	lt.client.requested = nil
+	if err := lt.store(); err != nil {
+		t.Fatal(err)
+	}
+	if len(lt.client.requested) != 0 {
+		t.Fatalf("second sync requested %v, want nothing", lt.client.requested)
+	}
+	if cs.batch != 2 || cs.single > 0 {
+		t.Fatalf("second sync: %d batch, %d single lookups, want 2 and none in total", cs.batch, cs.single)
 	}
 }
