@@ -93,10 +93,30 @@ func gitServiceHandler(ctx context.Context, svc Service, scmd ServiceCommand) er
 	// cancelled records that the context stopped git, so that its exit,
 	// whatever its status, is reported as the cancellation.
 	var cancelled atomic.Bool
+	// upload-pack and upload-archive do not read their input while they
+	// send a pack, so closing it does not stop them, and killing only git
+	// after WaitDelay would leave the pack-objects it started running
+	// after the connection's slot is freed. They run in a process group of
+	// their own: closing the input is tried first, as it lets an idle one
+	// exit by itself, then the group gets SIGTERM after groupTermDelay and
+	// SIGKILL once git was waited for. receive-pack keeps to closing its
+	// input: it exits on the end of it and cleans up its quarantine
+	// directory, and a signal to the group would also stop the hooks it
+	// runs mid-update.
+	group := svc != ReceivePackService
+	if group {
+		ownProcessGroup(cmd)
+	}
+	var termTimer atomic.Pointer[time.Timer]
 	cmd.Cancel = func() error {
 		cancelled.Store(true)
 		if stdin != nil {
 			stdin.Close() //nolint: errcheck
+		}
+		if group {
+			termTimer.Store(time.AfterFunc(groupTermDelay, func() {
+				terminateGroup(cmd) //nolint: errcheck
+			}))
 		}
 		return nil
 	}
@@ -177,6 +197,14 @@ func gitServiceHandler(ctx context.Context, svc Service, scmd ServiceCommand) er
 	}()
 
 	err = cmd.Wait()
+	if group && cancelled.Load() {
+		// git is gone, killed after WaitDelay if it did not exit; its
+		// helpers may not be.
+		if t := termTimer.Load(); t != nil {
+			t.Stop()
+		}
+		killGroup(cmd)
+	}
 	// Ensure all of git's output is written before returning. Stdin is
 	// joined after that, see joinStdin.
 	idle := scmd.outputIdleTimeout
@@ -581,6 +609,10 @@ var windowsClientGoneErrnos = []syscall.Errno{
 	windowsWSAEConnAborted,
 	windowsWSAEConnReset,
 }
+
+// groupTermDelay is how long after the context is done upload-pack may take
+// to exit on the end of its input before its process group gets SIGTERM.
+const groupTermDelay = time.Second
 
 // waitDelay is how long after the context is done git may take to exit
 // once its input was closed, before it is killed.
