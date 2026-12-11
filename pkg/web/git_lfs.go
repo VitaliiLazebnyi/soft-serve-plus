@@ -8,7 +8,6 @@ import (
 	"mime"
 	"net/http"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -138,8 +137,7 @@ func (s *server) serviceLfsBatch(w http.ResponseWriter, r *http.Request, gr *git
 	dbx := s.dbx
 	datastore := s.datastore
 	// Objects are stored on the local file system only.
-	repoID := strconv.FormatInt(repo.ID(), 10)
-	strg := storage.NewLocal(filepath.Join(cfg.DataPath, "lfs", repoID))
+	strg := storage.ForRepo(cfg.DataPath, repo.ID())
 
 	baseHref := fmt.Sprintf("%s/%s/info/lfs/objects/basic", cfg.HTTP.PublicURL, name+".git")
 
@@ -444,8 +442,7 @@ func (s *server) serviceLfsBasicDownload(w http.ResponseWriter, r *http.Request,
 
 	cfg := s.cfg
 	logger := gr.logger.WithPrefix("http.lfs-basic")
-	repoID := strconv.FormatInt(repo.ID(), 10)
-	strg := storage.NewLocal(filepath.Join(cfg.DataPath, "lfs", repoID))
+	strg := storage.ForRepo(cfg.DataPath, repo.ID())
 
 	// The object's database row may be missing (the batch API creates it
 	// lazily), so the stored file, not the row, is the source of truth for
@@ -497,8 +494,7 @@ func (s *server) serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request, g
 	logger := gr.logger.WithPrefix("http.lfs-basic")
 	repo := gr.repo
 
-	repoID := strconv.FormatInt(repo.ID(), 10)
-	strg := storage.NewLocal(filepath.Join(cfg.DataPath, "lfs", repoID))
+	strg := storage.ForRepo(cfg.DataPath, repo.ID())
 
 	defer r.Body.Close() //nolint: errcheck
 
@@ -621,8 +617,7 @@ func (s *server) serviceLfsBasicVerify(w http.ResponseWriter, r *http.Request, g
 	cfg := s.cfg
 	dbx := s.dbx
 	datastore := s.datastore
-	repoID := strconv.FormatInt(repo.ID(), 10)
-	strg := storage.NewLocal(filepath.Join(cfg.DataPath, "lfs", repoID))
+	strg := storage.ForRepo(cfg.DataPath, repo.ID())
 	if stat, err := strg.Stat(path.Join("objects", pointer.RelativePath())); err == nil {
 		// Verify object is in the database.
 		obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), pointer.Oid)

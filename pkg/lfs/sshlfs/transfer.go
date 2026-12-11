@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"path"
-	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"time"
@@ -136,7 +135,6 @@ func Transfer(ctx context.Context, in io.Reader, out io.Writer, deps TransferDep
 		return lfsTransferError(ctx, fmt.Errorf("sending flush: %w", err))
 	}
 
-	repoID := strconv.FormatInt(repo.ID(), 10)
 	cfg := deps.Config
 	processor := transfer.NewProcessor(handler, &lfsTransfer{
 		ctx:     ctx,
@@ -144,7 +142,7 @@ func Transfer(ctx context.Context, in io.Reader, out io.Writer, deps TransferDep
 		dbx:     deps.DB,
 		store:   deps.Store,
 		logger:  logger,
-		storage: storage.NewLocal(filepath.Join(cfg.DataPath, "lfs", repoID)),
+		storage: storage.ForRepo(cfg.DataPath, repo.ID()),
 		repo:    repo,
 		user:    user,
 		op:      op,
