@@ -7,6 +7,7 @@ package git
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 )
@@ -22,6 +23,11 @@ const (
 	sizeSHA1   = 20
 	sizeSHA256 = 32
 )
+
+// ErrIDLength is wrapped by the error NewID and NewIDFromString return for a
+// value of the wrong length. Callers match it with errors.Is; its text is
+// not a contract and may be reworded.
+var ErrIDLength = errors.New("invalid ID length")
 
 // SHA1 is the hash of a Git object: SHA-1 in a SHA-1 repository, SHA-256 in
 // a SHA-256 one. The name is kept from upstream.
@@ -87,7 +93,7 @@ func MustID(b []byte) *SHA1 {
 // NewID returns a new ID from a 20-byte (SHA-1) or 32-byte (SHA-256) slice.
 func NewID(b []byte) (*SHA1, error) {
 	if len(b) != sizeSHA1 && len(b) != sizeSHA256 {
-		return nil, errors.New("length must be 20 or 32")
+		return nil, fmt.Errorf("%w: want 20 or 32 bytes, have %d", ErrIDLength, len(b))
 	}
 	return MustID(b), nil
 }
@@ -104,7 +110,7 @@ func MustIDFromString(s string) *SHA1 {
 func NewIDFromString(s string) (*SHA1, error) {
 	s = strings.TrimSpace(s)
 	if len(s) != 2*sizeSHA1 && len(s) != 2*sizeSHA256 {
-		return nil, errors.New("length must be 40 or 64")
+		return nil, fmt.Errorf("%w: want 40 or 64 hex digits, have %d", ErrIDLength, len(s))
 	}
 	b, err := hex.DecodeString(s)
 	if err != nil {

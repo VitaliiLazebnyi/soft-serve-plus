@@ -2,12 +2,14 @@ package git
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	git "github.com/aymanbagabas/git-module"
 	"github.com/charmbracelet/soft-serve/git/gittest"
 )
 
@@ -219,5 +221,23 @@ func TestCommitByRevisionBrokenRepository(t *testing.T) {
 		if _, err := r.CommitByRevision(rev); err == nil || errors.Is(err, ErrRevisionNotExist) {
 			t.Errorf("CommitByRevision(%q) without objects/ = %v; want git's error", rev, err)
 		}
+	}
+}
+
+// TestIsParseErrorMatchesSentinel checks that a bad ID length is recognised by
+// its sentinel, not by its text: the message may be reworded, and a malformed
+// commit must stay an ErrMalformedCommit rather than a failure of Log.
+func TestIsParseErrorMatchesSentinel(t *testing.T) {
+	t.Parallel()
+	_, err := git.NewIDFromString("000000")
+	if !isParseError(err) {
+		t.Errorf("isParseError(%v) = false; want true", err)
+	}
+	reworded := fmt.Errorf("%w: some other wording", git.ErrIDLength)
+	if !isParseError(reworded) {
+		t.Errorf("isParseError(%v) = false; want true for a reworded length error", reworded)
+	}
+	if isParseError(errors.New("length must be 40 or 64")) {
+		t.Error("isParseError matched the text of a length error without its sentinel")
 	}
 }
