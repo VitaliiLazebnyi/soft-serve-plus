@@ -642,8 +642,9 @@ authentication. RSA keys still work: clients sign with `rsa-sha2-256` or
 `rsa-sha2-512`, as OpenSSH has done since 7.2 (and OpenSSH 8.8 itself
 refuses `ssh-rsa`). DSA keys can no longer authenticate. A config that still
 lists `ssh-dss` in `ssh.public_key_auth_algorithms` now stops the server at
-startup with an error saying so: remove it from the list. The key exchanges, ciphers and MACs are fixed. The signature algorithms accepted for
-public key authentication can be set with `ssh.public_key_auth_algorithms`
+startup with an error saying so: remove it from the list. The key exchanges,
+ciphers and MACs are fixed. The signature algorithms accepted for public key
+authentication can be set with `ssh.public_key_auth_algorithms`
 (or `SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS`). That list replaces the
 default rather than adding to it, and a name x/crypto does not implement
 stops the server at startup.
