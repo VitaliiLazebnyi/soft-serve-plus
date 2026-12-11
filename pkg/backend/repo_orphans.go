@@ -3,10 +3,14 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/charmbracelet/soft-serve/pkg/proto"
 )
 
 // maxReportedOrphans bounds how many orphan directories reportOrphans
@@ -23,6 +27,9 @@ func (d *Backend) CheckRepositoryDirs(ctx context.Context) {
 	if err != nil {
 		d.logger.Error("failed to scan the repository directories; orphans are not reported, and git-daemon-export-ok files are not removed, so a stock git daemon or cgit may export repositories that are now private", "err", err)
 		return
+	}
+	if n, err := d.sweepDeletedRepoDirs(ctx, scan.repos, time.Now()); n > 0 || err != nil {
+		d.logger.Warn("swept the leftovers of deleted repositories", "removed", n, "err", err)
 	}
 	d.reportOrphans(scan.orphans)
 	d.reportDaemonExportFiles(append(scan.repos, scan.orphans...))
@@ -190,4 +197,80 @@ func (s *dirSet) sameAs(fi os.FileInfo) bool {
 		}
 	}
 	return false
+}
+
+// SweepDeletedRepoDirs removes the directories under the repos directory
+// that a repository deletion renamed its directory to (see
+// removeRepoDirAside) and then did not remove: the removal failed, or the
+// server stopped between the rename and the removal. Only directories
+// deleted before cutoff are removed, so a deletion in progress is left
+// alone; at start-up, before anything is served, a cutoff of the present
+// takes them all. It returns how many it removed. A directory that cannot
+// be removed is logged, and does not stop the sweep.
+//
+// No repository name can have such a segment (see
+// proto.ValidateRepoSegments), but one created before that rule may; its
+// group directory is never removed, which the rows' directories settle.
+func (d *Backend) SweepDeletedRepoDirs(ctx context.Context, cutoff time.Time) (int, error) {
+	rows, err := d.store.GetAllRepos(ctx, d.db)
+	if err != nil {
+		return 0, err
+	}
+	paths := make([]string, len(rows))
+	for i, m := range rows {
+		paths[i] = d.repoPath(m.Name)
+	}
+	return d.sweepDeletedRepoDirs(ctx, paths, cutoff)
+}
+
+// sweepDeletedRepoDirs is SweepDeletedRepoDirs given the directories of the
+// repositories in the database.
+func (d *Backend) sweepDeletedRepoDirs(ctx context.Context, repoPaths []string, cutoff time.Time) (int, error) {
+	root := filepath.Join(d.cfg.DataPath, "repos")
+	groups := make(map[string]bool)
+	for _, rp := range repoPaths {
+		for dir := filepath.Dir(rp); dir != root && filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
+			groups[dir] = true
+		}
+	}
+
+	var removed int
+	var errs []error
+	err := filepath.WalkDir(root, func(p string, de fs.DirEntry, err error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if err != nil {
+			if p == root && errors.Is(err, fs.ErrNotExist) {
+				return fs.SkipAll
+			}
+			errs = append(errs, err)
+			return nil
+		}
+		// A link is not a directory to WalkDir, so one is not followed.
+		if p == root || !de.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(de.Name(), ".git") {
+			return fs.SkipDir
+		}
+		when, ok := proto.DeletedRepoDirTime(de.Name())
+		if !ok || groups[p] {
+			return nil
+		}
+		if when.After(cutoff) {
+			return fs.SkipDir
+		}
+		if err := os.RemoveAll(p); err != nil { //nolint:gosec // p is a directory of this walk, not a link; no repository can have such a name
+			errs = append(errs, fmt.Errorf("remove leftover of a deleted repository: %w", err))
+			return fs.SkipDir
+		}
+		removed++
+		d.removeEmptyRepoParents(p)
+		return fs.SkipDir
+	})
+	if err != nil {
+		errs = append(errs, err)
+	}
+	return removed, errors.Join(errs...)
 }

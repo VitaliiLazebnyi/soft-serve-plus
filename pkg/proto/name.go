@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -204,9 +206,43 @@ func invalidRepo(format string, args ...any) error {
 	return &invalidRepoError{msg: fmt.Sprintf(format, args...)}
 }
 
+// DeletedRepoDirPrefix starts the name of the directory a deleted
+// repository is renamed to, ".deleted-<repository id>-<unix nanoseconds>",
+// while it is removed.
+const DeletedRepoDirPrefix = ".deleted-"
+
+// DeletedRepoDirTime reports whether name, a single path segment, has the
+// form of that directory name, and when the repository was deleted. Such a
+// name is not allowed in a new repository name, so a sweep of leftovers
+// cannot take a repository's group directory for one.
+func DeletedRepoDirTime(name string) (time.Time, bool) {
+	id, ns, ok := strings.Cut(strings.TrimPrefix(name, DeletedRepoDirPrefix), "-")
+	if !ok || !strings.HasPrefix(name, DeletedRepoDirPrefix) || !allDigits(id) || !allDigits(ns) {
+		return time.Time{}, false
+	}
+	n, err := strconv.ParseInt(ns, 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.Unix(0, n), true
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidateRepoSegments rejects repo path segments that start with a hyphen,
 // which a git command would read as an option, or consist only of periods,
-// such as "...", which Windows does not keep as a directory name. It also
+// such as "...", which Windows does not keep as a directory name, or that
+// look like DeletedRepoDirTime's. It also
 // rejects names of more than MaxRepoSegments segments.
 func ValidateRepoSegments(repo string) error {
 	segments := strings.Split(repo, "/")
@@ -219,6 +255,9 @@ func ValidateRepoSegments(repo string) error {
 		}
 		if strings.Trim(segment, ".") == "" {
 			return invalidRepo("repo path segments cannot consist only of periods")
+		}
+		if _, ok := DeletedRepoDirTime(segment); ok {
+			return invalidRepo("repo path segments cannot look like the directory of a deleted repository")
 		}
 	}
 	return nil

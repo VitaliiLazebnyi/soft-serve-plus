@@ -1454,6 +1454,12 @@ removal can leave behind, is not served, and `repo delete` reports its name as
 not found and leaves it alone. The server lists such directories in its log
 when it starts; move them away or remove them by hand to free their names.
 
+A delete renames the repository's directory to `.deleted-<id>-<time>` before
+removing it, so the name is free at once. If the removal fails, or the server
+stops before it runs, the leftover directory is removed at the next start-up
+and, once it is an hour old, by an hourly job; failures are logged. A
+repository name cannot have a path segment of that form.
+
 ### Renaming Repositories
 
 Use the `repo rename <old> <new>` command to rename existing repositories.

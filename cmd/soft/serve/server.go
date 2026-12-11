@@ -665,7 +665,8 @@ type jobScheduler interface {
 
 // scheduleJobs adds the server's periodic jobs, of cfg and be, to sched:
 // mirror-pull on jobs.mirror_pull, which an empty value disables, and
-// lfs-sweep hourly (jobs.LFSSweepSpec). The jobs log to logger, and run with
+// lfs-sweep hourly (jobs.LFSSweepSpec), and deleted-sweep hourly
+// (jobs.DeletedSweepSpec). The jobs log to logger, and run with
 // jobCtx, which the server cancels when it stops. A tick that fires once
 // jobCtx is done, between the cancellation and the scheduler's stop, starts
 // nothing. A job the scheduler refuses is logged; a job that cannot be made
@@ -698,5 +699,6 @@ func scheduleJobs(jobCtx context.Context, cfg *config.Config, be *backend.Backen
 		return fmt.Errorf("lfs-sweep job: %w", err)
 	}
 	add("lfs-sweep", jobs.LFSSweepSpec, sweep.Run)
+	add("deleted-sweep", jobs.DeletedSweepSpec, jobs.NewDeletedSweep(be, logger).Run)
 	return nil
 }
