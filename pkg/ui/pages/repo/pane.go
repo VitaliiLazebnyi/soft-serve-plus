@@ -57,6 +57,9 @@ type Pane interface {
 	Loading() (text string, ok bool)
 
 	id() paneID
+
+	// stop cancels the loads the tab has in flight.
+	stop()
 }
 
 // codeView is a tab with a code view, whose renders are code.RenderedMsg.

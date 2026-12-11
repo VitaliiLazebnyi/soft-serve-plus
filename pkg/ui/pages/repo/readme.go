@@ -95,6 +95,12 @@ func (r *Readme) FullHelp() [][]key.Binding {
 	return b
 }
 
+// stop cancels the loads in flight. The repository page calls it when the
+// user leaves the repository.
+func (r *Readme) stop() {
+	r.load.Stop()
+}
+
 // Init implements common.Model.
 func (r *Readme) Init() tea.Cmd {
 	r.isLoading = true

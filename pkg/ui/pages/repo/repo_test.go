@@ -2461,6 +2461,7 @@ func (p *countingPane) StatusBarValue() string    { return "" }
 func (p *countingPane) StatusBarInfo() string     { return "" }
 func (p *countingPane) Loading() (string, bool)   { return "", false }
 func (p *countingPane) id() paneID                { return p.pane }
+func (p *countingPane) stop()                     {}
 func (p *countingPane) TabName() string           { return p.name }
 func (p *countingPane) Path() string              { return "" }
 func (p *countingPane) count(msg tea.Msg) int     { return p.got[fmt.Sprintf("%T", msg)] }
@@ -2784,4 +2785,82 @@ func TestLogLoadingWaitsBeforeShowingSpinner(t *testing.T) {
 		t.Fatalf("Loading() after the wait = (%q, %v); want (\"loading commits…\", true)", text, ok)
 	}
 	p.wantView("commits after the wait", "loading commits…")
+}
+
+// ctxRepo is a repository whose Open reports the context it is given, then
+// waits until that context is cancelled.
+type ctxRepo struct {
+	fakeRepo
+	opened chan context.Context
+}
+
+func (r ctxRepo) Open(ctx context.Context) (*git.Repository, error) {
+	r.opened <- ctx
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// Leaving the page cancels the loads that opening the repository started,
+// and a result that was already on its way is dropped.
+func TestRepoLeaveCancelsLoads(t *testing.T) {
+	t.Parallel()
+	c := uitest.NewCommon(t, context.Background(), nil, nil)
+	r := New(c, NewReadme(c), NewFiles(c), NewLog(c), NewStash(c), NewRefs(c, "refs/heads/"))
+	r.SetSize(100, 40)
+	repo := ctxRepo{opened: make(chan context.Context, 32)}
+
+	// Run the commands the page returns, as the runtime would.
+	var run func(cmd tea.Cmd)
+	run = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		go func() {
+			if b, ok := cmd().(tea.BatchMsg); ok {
+				for _, c := range b {
+					run(c)
+				}
+			}
+		}()
+	}
+	run(r.Update(OpenedMsg(repo)))
+
+	// The reference load, then the loads of the tabs once it is shown.
+	var ctxs []context.Context
+	next := func() {
+		t.Helper()
+		select {
+		case ctx := <-repo.opened:
+			ctxs = append(ctxs, ctx)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("load %d never started", len(ctxs)+1)
+		}
+	}
+	next()
+	run(r.Update(RefMsg{Ref: &git.Reference{}, gen: r.gen}))
+	// The readme, the file list, the commit count, the stash list and
+	// the branches.
+	for range 5 {
+		next()
+	}
+	for i, ctx := range ctxs {
+		if ctx.Err() != nil {
+			t.Fatalf("load %d was cancelled before the page was left", i)
+		}
+	}
+	gen := r.gen
+	r.Leave()
+	for i, ctx := range ctxs {
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatalf("leaving the page did not cancel load %d", i)
+		}
+	}
+	if r.gen == gen {
+		t.Fatal("leaving the page did not make in-flight results out of date")
+	}
+	if cmd := r.Update(RefMsg{gen: gen}); cmd != nil {
+		t.Fatal("a result of a load started before leaving was handled")
+	}
 }

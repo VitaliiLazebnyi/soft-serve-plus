@@ -226,6 +226,14 @@ func (l *Log) startLoading() {
 	l.activeView = logViewLoading
 }
 
+// stop cancels the loads in flight. The repository page calls it when the
+// user leaves the repository.
+func (l *Log) stop() {
+	l.countLoad.Stop()
+	l.pageLoad.Stop()
+	l.diffLoad.Stop()
+}
+
 // Init implements common.Model.
 func (l *Log) Init() tea.Cmd {
 	l.activeView = logViewCommits
