@@ -16,6 +16,14 @@ the root go.mod. It differs from upstream in SHA-256 repository support:
   revision, so a revision that starts with `-` is never read as an option to
   git and an unknown one fails with `ErrRevisionNotExist`. Upstream passes
   the revision bare, so `--git-dir` would print git's answer for that option.
+- A command stopped by its context's cancellation returns that context's
+  error, so `errors.Is(err, context.Canceled)` matches; only a deadline
+  returns `ErrExecTimeout`. A process that finished successfully as the
+  context ended keeps its result.
+- `Command.AddOptions` leaves the context and timeout alone when the options
+  carry none, so a zero `CommandOptions` no longer clears an earlier one.
+- `CatFileCommit` passes the caller's context and environment to its
+  `rev-parse`, not only the timeout.
 
 Upstream's tests are left out but for sha1_test.go: they need upstream's
 test repository and network access. Doc comments use a placeholder,
