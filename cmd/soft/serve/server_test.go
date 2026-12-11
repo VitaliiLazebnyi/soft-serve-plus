@@ -1352,15 +1352,15 @@ func (r *recordingScheduler) AddFunc(name, spec string, fn func()) error {
 }
 
 // An empty jobs.mirror_pull leaves the mirror job unscheduled, and a spec
-// schedules it. lfs-sweep is scheduled hourly either way.
+// schedules it. lfs-sweep and deleted-sweep are scheduled hourly either way.
 func TestScheduleJobs(t *testing.T) {
 	for _, c := range []struct {
 		mirror string
 		want   map[string]string
 	}{
-		{"", map[string]string{"lfs-sweep": "@every 1h"}},
-		{"@every 1h", map[string]string{"mirror-pull": "@every 1h", "lfs-sweep": "@every 1h"}},
-		{"*/5 * * * *", map[string]string{"mirror-pull": "*/5 * * * *", "lfs-sweep": "@every 1h"}},
+		{"", map[string]string{"lfs-sweep": "@every 1h", "deleted-sweep": "@every 1h"}},
+		{"@every 1h", map[string]string{"mirror-pull": "@every 1h", "lfs-sweep": "@every 1h", "deleted-sweep": "@every 1h"}},
+		{"*/5 * * * *", map[string]string{"mirror-pull": "*/5 * * * *", "lfs-sweep": "@every 1h", "deleted-sweep": "@every 1h"}},
 	} {
 		cfg := config.DefaultConfig()
 		cfg.Jobs.MirrorPull = c.mirror
@@ -1388,8 +1388,8 @@ func TestScheduleJobsLogsRefusedJob(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := slices.Collect(maps.Keys(sched.specs)); !slices.Equal(got, []string{"lfs-sweep"}) {
-		t.Errorf("scheduled %v, want only lfs-sweep", got)
+	if got := slices.Sorted(maps.Keys(sched.specs)); !slices.Equal(got, []string{"deleted-sweep", "lfs-sweep"}) {
+		t.Errorf("scheduled %v, want only deleted-sweep and lfs-sweep", got)
 	}
 	if out := buf.String(); !strings.Contains(out, "error adding cron job") || !strings.Contains(out, "mirror-pull") {
 		t.Errorf("refused job not logged: %q", out)

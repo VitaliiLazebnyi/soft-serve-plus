@@ -3,11 +3,13 @@ package backend
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/soft-serve/pkg/proto"
 )
@@ -200,5 +202,83 @@ func TestOrphanRepositoryDirsMatchesByPathFirst(t *testing.T) {
 	}
 	if len(scan.orphans) != 0 || scan.compares != 0 {
 		t.Errorf("scanRepoDirs => %q with %d identity comparisons, want none and 0", scan.orphans, scan.compares)
+	}
+}
+
+// The directory a failed or interrupted deletion left behind is removed,
+// whatever its depth, once it is older than the cutoff; a newer one, a
+// repository and a group directory of a repository are left alone.
+func TestSweepDeletedRepoDirs(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackendWithLog(t, nil)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+	if _, err := be.CreateRepository(ctx, "grp/keep", defaultAdmin(t, be), proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(cfg.DataPath, "repos")
+	now := time.Now()
+	old := fmt.Sprintf(".deleted-7-%d", now.Add(-2*time.Hour).UnixNano())
+	fresh := fmt.Sprintf(".deleted-8-%d", now.UnixNano())
+	for _, dir := range []string{
+		filepath.Join(root, old, "objects"),
+		filepath.Join(root, "grp", old, "objects"),
+		filepath.Join(root, "other", old, "objects"),
+		filepath.Join(root, fresh, "objects"),
+		filepath.Join(root, ".deleted-notes"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	n, err := be.SweepDeletedRepoDirs(t.Context(), now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Errorf("removed %d directories, want 3", n)
+	}
+	for path, want := range map[string]bool{
+		filepath.Join(root, old):              false,
+		filepath.Join(root, "grp", old):       false,
+		filepath.Join(root, "other"):          false, // left empty
+		filepath.Join(root, fresh):            true,
+		filepath.Join(root, ".deleted-notes"): true,
+		be.repoPath("grp/keep"):               true,
+	} {
+		if _, err := os.Lstat(path); (err == nil) != want {
+			t.Errorf("%s exists = %v, want %v", path, err == nil, want)
+		}
+	}
+
+	if n, err = be.SweepDeletedRepoDirs(t.Context(), now.Add(time.Hour)); err != nil || n != 1 {
+		t.Errorf("sweep with a later cutoff = %d, %v; want 1, nil", n, err)
+	}
+}
+
+// A repository whose group directory has the form of a leftover, made
+// before such names were refused, is not swept.
+func TestSweepDeletedRepoDirsKeepsRepositoryGroup(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackendWithLog(t, nil)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+	name := fmt.Sprintf(".deleted-1-%d", time.Now().Add(-48*time.Hour).UnixNano()) + "/r"
+	if err := proto.ValidateRepoSegments(name); err == nil {
+		t.Fatal("a name shaped like a leftover is valid")
+	}
+	if _, err := be.CreateRepository(ctx, "r", defaultAdmin(t, be), proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.db.ExecContext(ctx, "UPDATE repos SET name = ? WHERE name = ?", name, "r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(be.repoPath(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := be.SweepDeletedRepoDirs(t.Context(), time.Now()); err != nil || n != 0 {
+		t.Fatalf("sweep = %d, %v; want 0, nil", n, err)
+	}
+	if !be.repoPathExists(name) {
+		t.Error("the repository's directory was removed")
 	}
 }
