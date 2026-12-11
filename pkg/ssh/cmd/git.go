@@ -501,7 +501,7 @@ func (cmds *Commands) runReceivePack(cmd *cobra.Command, args []string) error {
 	}
 	// The push succeeded, so HEAD is fixed even if the client has gone
 	// meanwhile, as the failure path does.
-	if err := gitserve.EnsureDefaultBranch(context.WithoutCancel(r.ctx), r.scmd.Dir); err != nil {
+	if err := gitserve.EnsureDefaultBranchAfterPush(r.ctx, r.scmd.Dir); err != nil {
 		r.logger.Error("failed to ensure default branch", "err", err, "repo", r.name)
 		return gitserve.ErrSystemMalfunction
 	}
