@@ -47,6 +47,41 @@ func RunRemoteGit(ctx context.Context, dir string, env []string, args ...string)
 	return RunRemoteGitLimited(ctx, dir, env, "", 0, args...)
 }
 
+type remoteGitActivityKey struct{}
+
+// WithRemoteGitActivity returns a context under which RunRemoteGit and
+// RunRemoteGitLimited call active whenever git prints something. A caller
+// that wants to tell a git that is working from one that is stuck can count
+// that as life: git reports counting, compressing, receiving and resolving
+// objects on stderr (with --progress, which a fetch run without a terminal
+// leaves off), phases in which it may write nothing to the repository for
+// minutes.
+func WithRemoteGitActivity(ctx context.Context, active func()) context.Context {
+	return context.WithValue(ctx, remoteGitActivityKey{}, active)
+}
+
+// NoteRemoteGitActivity calls the function WithRemoteGitActivity put in ctx,
+// if any. runRemoteGit calls it for every write of git's output.
+func NoteRemoteGitActivity(ctx context.Context) {
+	if active, ok := ctx.Value(remoteGitActivityKey{}).(func()); ok && active != nil {
+		active()
+	}
+}
+
+// activityWriter passes writes on to w and notes each as activity of ctx.
+// Like headTailBuffer it has no ReadFrom, so os/exec's copy goes through
+// Write.
+type activityWriter struct {
+	ctx context.Context //nolint:containedctx // lives as long as one command
+	w   *headTailBuffer
+}
+
+// Write implements io.Writer.
+func (a activityWriter) Write(p []byte) (int, error) {
+	NoteRemoteGitActivity(a.ctx)
+	return a.w.Write(p)
+}
+
 // ErrRemoteTooLarge is returned by RunRemoteGitLimited when what git
 // downloaded outgrew the limit and git was stopped.
 var ErrRemoteTooLarge = errors.New("the remote repository is larger than max_push_size")
@@ -215,8 +250,9 @@ func runRemoteGit(ctx context.Context, dir string, env []string, args ...string)
 	cmd.Env = git.WithConfig(cmd.Env, extra...)
 	// One buffer for both: os/exec then copies them through one pipe, in
 	// the order git wrote them.
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	w := activityWriter{ctx: ctx, w: &out}
+	cmd.Stdout = w
+	cmd.Stderr = w
 	terminateOnCancel(cmd)
 	cmd.WaitDelay = RemoteGitWaitDelay
 
