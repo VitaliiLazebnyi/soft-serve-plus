@@ -243,6 +243,19 @@ func (s *Stash) Update(msg tea.Msg) tea.Cmd {
 		if s.state == stashStateLoading {
 			s.state = stashStateList
 		}
+	case EmptyRepoMsg:
+		// An empty repository has no stashes and no list is loaded for it.
+		// Stop the loads in flight and show an empty list: the zero state
+		// is the loading view, and nothing else would leave it.
+		s.listLoad.Stop()
+		s.patchLoad.Stop()
+		s.gen = msg.gen
+		s.patch++
+		s.clearPatch()
+		s.loaded, s.listPending = false, false
+		s.state = stashStateList
+		s.list.Select(0)
+		cmds = append(cmds, s.list.SetItems(nil))
 	case StashListMsg:
 		s.listPending = false
 		s.state = stashStateList

@@ -2225,6 +2225,11 @@ func TestPaneResetCancelsLoads(t *testing.T) {
 			p.log.Update(EmptyRepoMsg{gen: p.r.gen})
 			return cmd
 		},
+		"stash, empty": func(p *pinPage) tea.Cmd {
+			cmd := p.stash.Init()
+			p.stash.Update(EmptyRepoMsg{gen: p.r.gen})
+			return cmd
+		},
 		"readme, empty": func(p *pinPage) tea.Cmd {
 			cmd := p.readme.Init()
 			p.readme.Update(EmptyRepoMsg{gen: p.r.gen})

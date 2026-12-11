@@ -178,6 +178,28 @@ func TestStashPatchLoadDoesNotRelist(t *testing.T) {
 	}
 }
 
+// An empty repository leaves the loading view, which its zero state shows
+// and nothing else would clear, and a later ref lists the stashes again.
+func TestStashEmptyRepoLeavesLoading(t *testing.T) {
+	t.Parallel()
+	s := NewStash(uitest.NewCommon(t, context.Background(), nil, nil))
+	s.SetSize(80, 40)
+	if _, loading := s.Loading(); !loading {
+		t.Fatal("a new stash pane is not loading")
+	}
+	s.Update(EmptyRepoMsg{})
+	if _, loading := s.Loading(); loading {
+		t.Fatal("the stash pane still loads in an empty repository")
+	}
+	if s.state != stashStateList || s.list.Index() != 0 {
+		t.Fatalf("state %v, cursor %d: want the list at the top", s.state, s.list.Index())
+	}
+	s.Update(RefMsg{gen: 1})
+	if _, loading := s.Loading(); !loading {
+		t.Fatal("a ref did not list the stashes again")
+	}
+}
+
 // A failed list load is requested again with the next ref, and a failed
 // patch load is not.
 func TestStashErrorRetries(t *testing.T) {
