@@ -76,6 +76,12 @@ type Backend struct {
 	// transaction, as a COMMIT whose answer was lost would.
 	renameTxDone func(error) error
 
+	// registerTxDone and deleteTxDone, when a test sets them, replace the
+	// result of a create's or delete's transaction, as a COMMIT whose answer
+	// was lost would.
+	registerTxDone func(error) error
+	deleteTxDone   func(error) error
+
 	// The fields below are set by New and replaced only by tests of this
 	// package, each on its own Backend.
 
