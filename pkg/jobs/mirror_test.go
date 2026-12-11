@@ -1038,6 +1038,25 @@ func TestFetchMirrorStall(t *testing.T) {
 	if err := m.fetchMirror(context.Background(), "m", dir, []string{"origin"}, nil); !errors.Is(err, errFetchStalled) {
 		t.Errorf("trickling fetch: err = %v, want errFetchStalled", err)
 	}
+
+	// So does one that sends a byte only every third sample (a sample is a
+	// fifth of the stall timeout), which never grows at consecutive samples.
+	m.runGit = func(ctx context.Context, dir string, _ []string, _ ...string) error {
+		for i := range 200 {
+			if err := tmpPack(dir, i+1); err != nil {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(60 * time.Millisecond):
+			}
+		}
+		return nil
+	}
+	if err := m.fetchMirror(context.Background(), "m", dir, []string{"origin"}, nil); !errors.Is(err, errFetchStalled) {
+		t.Errorf("intermittent trickling fetch: err = %v, want errFetchStalled", err)
+	}
 }
 
 // The LFS download is held to the minimum rate too, but a sync that writes

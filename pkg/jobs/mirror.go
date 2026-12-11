@@ -607,10 +607,10 @@ func (e *stallError) Error() string { return e.why }
 // long as git prints something or the files it receives into grow, and when
 // silent is set it is stalled once neither has happened for stall.
 //
-// Life is not enough: a remote that sends a byte a sample keeps the files
-// growing for ever. So a transfer that has grown at every sample for stall
-// or longer must have averaged minRate bytes a second over it, or it is
-// stalled too. size is only a sum of a few files (not a walk of the
+// Life is not enough: a remote that sends a byte now and then keeps the
+// files growing for ever. So a transfer that has grown at all over the last
+// stall must have averaged minRate bytes a second over it, or it is stalled
+// too. size is only a sum of a few files (not a walk of the
 // repository), since it is called every stall/5 for each fetching mirror.
 type stallWatcher struct {
 	stall   time.Duration
@@ -629,10 +629,13 @@ func (w *stallWatcher) note() { w.lastOutput.Store(time.Now().UnixNano()) }
 func (w *stallWatcher) watch(ctx context.Context, stalled func(why string)) {
 	t := time.NewTicker(max(w.stall/5, time.Millisecond))
 	defer t.Stop()
+	type sample struct {
+		at   time.Time
+		size int64
+	}
 	last := w.size()
 	alive := time.Now()
-	var streak time.Time // since when the size has grown at every sample
-	var streakSize int64
+	window := []sample{{alive, last}} // the samples of the last stall, plus the one before them
 	for {
 		select {
 		case <-ctx.Done():
@@ -641,19 +644,24 @@ func (w *stallWatcher) watch(ctx context.Context, stalled func(why string)) {
 			size := w.size()
 			if size > last {
 				alive = now
-				if streak.IsZero() {
-					streak, streakSize = now, last
-				}
-			} else {
-				streak = time.Time{}
 			}
 			last = size
 			if out := time.Unix(0, w.lastOutput.Load()); out.After(alive) {
 				alive = out
 			}
-			if span := now.Sub(streak); !streak.IsZero() && span >= w.stall && float64(size-streakSize) < float64(w.minRate)*span.Seconds() {
-				stalled(fmt.Sprintf("it received %d bytes in %v, below %d a second", size-streakSize, span.Round(time.Second), w.minRate))
-				return
+			window = append(window, sample{now, size})
+			for len(window) > 2 && now.Sub(window[1].at) >= w.stall {
+				window = window[1:]
+			}
+			// The rate is taken over the whole window rather than over an
+			// unbroken run of growth, so a remote that sends a byte every
+			// second or third sample is held to it too.
+			if old := window[0]; now.Sub(old.at) >= w.stall && size > old.size {
+				span := now.Sub(old.at)
+				if float64(size-old.size) < float64(w.minRate)*span.Seconds() {
+					stalled(fmt.Sprintf("it received %d bytes in %v, below %d a second", size-old.size, span.Round(time.Millisecond), w.minRate))
+					return
+				}
 			}
 			if w.silent && now.Sub(alive) >= w.stall {
 				stalled(fmt.Sprintf("nothing was printed or written for %v", w.stall))
