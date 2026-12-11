@@ -1055,7 +1055,7 @@ func DefaultConfig() *Config {
 			ListenAddr:          ":9418",
 			PublicURL:           "git://localhost",
 			MaxTimeout:          DefaultMaxTimeout,
-			IdleTimeout:         3,
+			IdleTimeout:         60,
 			MaxConnections:      32,
 			MaxConnectionsPerIP: 8,
 		},

@@ -338,11 +338,13 @@ git:
   max_timeout: 21600
 
   # The number of seconds a connection can be idle before it is closed.
-  # A value of 0 means no timeout.
+  # A value of 0 means no timeout. The default of 60 seconds lets a client
+  # pause between its requests, such as between ls-refs and fetch, without
+  # losing the connection.
   # Independently of it, a client has 10 seconds to send its request.
   # While a pack is prepared, keepalives are sent every idle_timeout/2
   # seconds (at least 1) so that the connection does not go idle.
-  idle_timeout: 3
+  idle_timeout: 60
 
   # The maximum number of concurrent connections, in total (at least 1)
   # and from one client address (one IPv4 address or one IPv6 /64; 0 means
