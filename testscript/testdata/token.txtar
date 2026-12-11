@@ -24,7 +24,8 @@ usoft token list
 cp stdout tokens.txt
 grep '1.*test1.*-' tokens.txt
 grep '2.*test2.*1 year from now' tokens.txt
-grep '3.*test3.*expired' tokens.txt
+# a token created already expired is dropped by the create itself
+! grep 'test3' tokens.txt
 
 # another user cannot delete the token, and gets the same answer as for an
 # unused ID
