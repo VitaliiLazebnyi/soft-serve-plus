@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/soft-serve/internal/termtext"
+	"golang.org/x/text/unicode/norm"
 )
 
 // SanitizeRepo returns the canonical repository name; the result is a fixed point.
@@ -61,7 +62,11 @@ func ValidateUsername(username string) error {
 // account or a rename. On top of ValidateUsername, it requires the first
 // character, not just its first byte, to be a letter, and it rejects letters from
 // scripts that are not normally mixed, such as a Cyrillic "а" in "аdmin",
-// which would make the name look like another one. Existing accounts are
+// which would make the name look like another one. It also requires the
+// name to be in its NFKC form, which refuses fullwidth letters such as "ａdmin",
+// and refuses Latin letters outside the ranges of the everyday Latin
+// alphabets (see allowedLatin), such as the IPA "ɑ" in "ɑdmin", that look
+// like an ASCII letter. Existing accounts are
 // looked up with ValidateUsername, so they stay reachable.
 func ValidateNewUsername(username string) error {
 	if err := ValidateUsername(username); err != nil {
@@ -73,7 +78,25 @@ func ValidateNewUsername(username string) error {
 	if mixedScripts(username) {
 		return fmt.Errorf("username cannot mix letters from different scripts")
 	}
+	if !norm.NFKC.IsNormalString(username) {
+		return fmt.Errorf("username must be in its NFKC normalised form")
+	}
+	for _, r := range username {
+		if unicode.Is(unicode.Latin, r) && !allowedLatin(r) {
+			return fmt.Errorf("username cannot contain the letter %q, which looks like another letter", r)
+		}
+	}
 	return nil
+}
+
+// allowedLatin reports whether the Latin letter r is one a new username may
+// use: the letters of Basic Latin, Latin-1 Supplement, Latin Extended-A and
+// -B, which cover the European alphabets, and Latin Extended Additional,
+// which holds precomposed accented letters such as Vietnamese. The IPA,
+// phonetic and modifier letters, Latin Extended-C to E and the fullwidth
+// forms are left out, as they hold look-alikes of the ASCII letters.
+func allowedLatin(r rune) bool {
+	return r <= 0x024F || (r >= 0x1E00 && r <= 0x1EFF)
 }
 
 // cjkScripts are the scripts that are written together, and with Latin, in
