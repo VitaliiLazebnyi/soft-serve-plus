@@ -328,6 +328,12 @@ webhook:
 # count against the limit. 0 means no limit.
 #max_repos_per_user: 0
 
+# Maximum size, in bytes, of a push, over HTTP and SSH. It is passed to git
+# as receive.maxInputSize, and a gzip-compressed HTTP push is bounded by it
+# after decompression. A larger push is refused. 0 means no limit. The
+# default is 5 GiB.
+max_push_size: 5368709120
+
 # Make repositories created without an explicit visibility private:
 # push-to-create over SSH and HTTP, repo create and repo import without
 # --private, and default_repo. "repo create --private=false" still creates a
