@@ -407,9 +407,14 @@ func (r *Repository) WriteBlob(ctx context.Context, id *git.SHA1, w io.Writer) e
 // command runs the hooks of the repository's own hooks directory, never
 // those of an operator's core.hooksPath (see HooksPathConfig).
 func (r *Repository) writeOptions(ctx context.Context) git.CommandOptions {
-	dir := r.Path
-	if !r.IsBare {
-		dir = filepath.Join(dir, ".git")
+	return git.CommandOptions{Context: ctx, Envs: hooksEnv(r.gitDir())}
+}
+
+// gitDir returns the repository's git directory: its path when bare, and
+// the .git directory in its working tree otherwise.
+func (r *Repository) gitDir() string {
+	if r.IsBare {
+		return r.Path
 	}
-	return git.CommandOptions{Context: ctx, Envs: hooksEnv(dir)}
+	return filepath.Join(r.Path, ".git")
 }

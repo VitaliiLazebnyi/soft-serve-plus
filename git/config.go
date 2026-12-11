@@ -14,11 +14,11 @@ import (
 // --file`, which takes the same lock git does and replaces the file by
 // renaming, retrying on Windows while another process has it open. Like
 // --local it reads that one file, without its includes.
-// runConfig runs `git config --file <repo>/config` with args under ctx. It
-// returns git's output and its exit code, or an error when git did not run
-// or exited with a code not in ok.
+// runConfig runs `git config --file <git dir>/config` with args under ctx.
+// It returns git's output and its exit code, or an error when git did not
+// run or exited with a code not in ok.
 func (r *Repository) runConfig(ctx context.Context, ok []int, args ...string) ([]byte, int, error) {
-	args = append([]string{"config", "--file", filepath.Join(r.Path, "config")}, args...)
+	args = append([]string{"config", "--file", filepath.Join(r.gitDir(), "config")}, args...)
 	var out, stderr bytes.Buffer
 	err := NewCommand(ctx, args...).RunInDirPipeline(&out, &stderr, r.Path)
 	if err == nil {
