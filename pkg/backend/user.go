@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/soft-serve/internal/termtext"
@@ -462,7 +463,6 @@ func (d *Backend) UserByAccessToken(ctx context.Context, token string) (_ proto.
 	ctx, done := d.accessLookup(ctx)
 	defer func() { err = done(err) }()
 	var m models.User
-	var pks []ssh.PublicKey
 	token = HashToken(token)
 
 	if err := d.db.ReadTransactionContext(ctx, func(tx *db.Tx) error {
@@ -477,11 +477,6 @@ func (d *Backend) UserByAccessToken(ctx context.Context, token string) (_ proto.
 
 		// The token row names its user; look the user up by that ID.
 		m, err = d.store.GetUserByID(ctx, tx, t.UserID)
-		if err != nil {
-			return err
-		}
-
-		pks, err = d.store.ListPublicKeysByUserID(ctx, tx, m.ID)
 		return err
 	}); err != nil {
 		if errors.Is(err, db.ErrRecordNotFound) {
@@ -490,10 +485,23 @@ func (d *Backend) UserByAccessToken(ctx context.Context, token string) (_ proto.
 		return nil, err
 	}
 
-	return &user{
-		user:       m,
-		publicKeys: pks,
-	}, nil
+	// The HTTP transport authenticates with a token on every request and
+	// never reads the user's keys, so they are loaded on the first
+	// PublicKeys call instead of with every lookup.
+	u := &user{user: m}
+	u.loadKeys = func() []ssh.PublicKey {
+		// The keys are asked for after the request's lookup is over, and
+		// possibly after its context: run under a context of their own.
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.accessLookupLimit())
+		defer cancel()
+		pks, err := d.store.ListPublicKeysByUserID(lctx, d.db, m.ID)
+		if err != nil {
+			d.logger.Error("failed to list the public keys of a token's user", "user_id", m.ID, "err", err)
+			return nil
+		}
+		return pks
+	}
+	return u, nil
 }
 
 // Users returns all users.
@@ -718,6 +726,10 @@ func (d *Backend) SetAdmin(ctx context.Context, username string, admin bool) err
 type user struct {
 	user       models.User
 	publicKeys []ssh.PublicKey
+
+	// loadKeys, when set, loads publicKeys on the first PublicKeys call.
+	loadKeys func() []ssh.PublicKey
+	keysOnce sync.Once
 }
 
 var _ proto.User = (*user)(nil)
@@ -729,6 +741,9 @@ func (u *user) IsAdmin() bool {
 
 // PublicKeys implements proto.User
 func (u *user) PublicKeys() []ssh.PublicKey {
+	if u.loadKeys != nil {
+		u.keysOnce.Do(func() { u.publicKeys = u.loadKeys() })
+	}
 	return u.publicKeys
 }
 

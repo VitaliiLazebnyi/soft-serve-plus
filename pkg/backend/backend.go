@@ -234,15 +234,20 @@ const accessLookupTimeout = 10 * time.Second
 // exists, and the server log names the timeout.
 var ErrAccessTimeout = errors.New("access lookup timed out")
 
+// accessLookupLimit is the time one access lookup may take.
+func (d *Backend) accessLookupLimit() time.Duration {
+	if d.accessTimeout == 0 {
+		return accessLookupTimeout
+	}
+	return d.accessTimeout
+}
+
 // accessLookup returns a context for one access lookup under ctx, and a
 // function that releases it and maps the lookup's error: one caused by the
 // lookup's own deadline, not by ctx ending, wraps ErrAccessTimeout and
 // the deadline error.
 func (d *Backend) accessLookup(ctx context.Context) (context.Context, func(error) error) {
-	limit := d.accessTimeout
-	if limit == 0 {
-		limit = accessLookupTimeout
-	}
+	limit := d.accessLookupLimit()
 	lctx, cancel := context.WithTimeout(ctx, limit)
 	return lctx, func(err error) error {
 		defer cancel()
