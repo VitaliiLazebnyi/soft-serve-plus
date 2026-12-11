@@ -158,12 +158,19 @@ func (d *Backend) queuePushEvents(ctx context.Context, repo proto.Repository, us
 
 	bg := context.WithoutCancel(ctx)
 	job := func() {
+		if d.abandoned.Load() {
+			// Shutdown gave up on the queue: record the events rather than
+			// send them, so they can be redelivered.
+			d.recordDroppedPush(bg, repo, user, refs, subs, errShuttingDown)
+			return
+		}
 		d.sendPushEvents(bg, repo.ID(), user, refs, subs)
 	}
 	var reason error
 	switch d.deliveries.enqueue(repo.UserID(), repo.ID(), job) {
 	case enqueueClosed:
 		d.logger.Warn("push webhook events skipped: server is shutting down", "repo_id", repo.ID(), "refs", len(refs))
+		reason = errShuttingDown
 	case enqueueFull:
 		d.logger.Error("push webhook events dropped: delivery queue is full", "repo_id", repo.ID(), "refs", len(refs), "queued", maxQueuedDeliveries)
 		reason = errDeliveryQueueFull
@@ -209,9 +216,14 @@ func (d *Backend) recordDroppedPush(bg context.Context, repo proto.Repository, u
 // at a time. One push may not keep a sender for long: after maxPushJobEvents
 // events or maxPushJobTime, the rest are recorded as failed deliveries, so
 // they can be redelivered, instead of sent. A job queued before shutdown runs like any other; shutdown's
-// wait for the queue (WaitForDeliveries) bounds it.
+// wait for the queue (WaitForDeliveries) bounds it, and a job still queued
+// when that wait ends records its events instead (see abandoned).
 func (d *Backend) sendPushEvents(ctx context.Context, id int64, user proto.User, refs []hooks.HookArg, subs pushSubscribers) {
-	m, err := d.store.GetRepoByID(ctx, d.db, id)
+	// The read has a deadline of its own: this job holds a sender, and a
+	// database that does not answer must not hold it for good.
+	rctx, cancel := context.WithTimeout(ctx, afterChangeTimeout)
+	m, err := d.store.GetRepoByID(rctx, d.db, id)
+	cancel()
 	if errors.Is(err, db.ErrRecordNotFound) {
 		d.logger.Debug("push webhook events not sent: the repository is gone", "repo_id", id)
 		return

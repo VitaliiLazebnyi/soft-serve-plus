@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"charm.land/log/v2"
@@ -41,6 +42,11 @@ type Backend struct {
 	// deliveries runs the webhook deliveries in the background, bounded, and
 	// tracks them so shutdown can wait for them.
 	deliveries *deliveryQueue
+
+	// abandoned is set when shutdown stops waiting for the queued
+	// deliveries. A job that starts after that records its events as
+	// undelivered instead of sending them (see WaitForDeliveries).
+	abandoned atomic.Bool
 
 	// recorder records, in the background, the events dropped because the
 	// delivery queue was full, so a push does not wait for the writes.
@@ -117,6 +123,14 @@ type Backend struct {
 // noReplaceObjectsEnv is the variable that makes git read objects as they
 // are stored, ignoring refs/replace (see New).
 const noReplaceObjectsEnv = "GIT_NO_REPLACE_OBJECTS"
+
+// SetWebhookRetryDelays sets the waits before each automatic retry of a failed
+// webhook delivery; none turns the retries off. It is for tests, which count
+// one attempt per delivery and must not wait for the backoff. Call it before
+// the Backend is used.
+func (d *Backend) SetWebhookRetryDelays(delays ...time.Duration) {
+	d.webhooks.SetRetryDelays(delays...)
+}
 
 // New returns a new Soft Serve backend.
 //

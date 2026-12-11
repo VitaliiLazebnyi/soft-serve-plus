@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2229,6 +2230,7 @@ func (e *testEnv) setAllowedHosts(t *testing.T, entries ...string) {
 	}
 	// The list is read when a Sender is built, as at start-up.
 	e.s = NewSender(e.cfg, e.dbx, e.ds, nil)
+	e.s.retryDelays = nil
 }
 
 // TestSendWebhookAllowedHosts sends to a loopback receiver through the real
@@ -2338,5 +2340,148 @@ func TestValidateWebhookURLAllowing(t *testing.T) {
 	}
 	if !errors.Is(ValidateWebhookURLAllowing(context.Background(), "http://169.254.169.254/", allowed), ErrPrivateIP) {
 		t.Fatal("not true: errors.Is(ValidateWebhookURLAllowing(context.Background(), \"http://169.254.169.254/\", allowed), ErrPrivateIP)")
+	}
+}
+
+// flakyReceiver answers with the statuses in order, then with the last one
+// again, and remembers each request's delivery GUID.
+type flakyReceiver struct {
+	mu       sync.Mutex
+	statuses []int
+	guids    []string
+}
+
+func (f *flakyReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	i := min(len(f.guids), len(f.statuses)-1)
+	f.guids = append(f.guids, r.Header.Get(HeaderDelivery))
+	status := f.statuses[i]
+	f.mu.Unlock()
+	w.WriteHeader(status)
+}
+
+func (f *flakyReceiver) calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.guids)
+}
+
+// useRetries makes e's Sender retry quickly, so the tests do not wait for the
+// production delays.
+func (e *testEnv) useRetries() {
+	e.s.retryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	e.s.retryWindow = time.Minute
+}
+
+// A delivery that gets a 5xx is retried, each attempt is recorded as its own
+// delivery, and all of them carry the GUID of the first.
+func TestDeliverRetriesServerErrors(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.useHTTPClient(t)
+	e.useRetries()
+	f := &flakyReceiver{statuses: []int{http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusOK}}
+	srv := newTestServer(t, f)
+	w := e.newWebhook(t, srv.URL, "", ContentTypeJSON, EventPush)
+
+	if err := e.s.Deliver(e.ctx, []models.Webhook{w}, samplePayloadFor(e)); err != nil {
+		t.Fatal(err)
+	}
+
+	ds := e.deliveries(t, w.ID)
+	if got := len(ds); got != 3 {
+		t.Fatalf("len(ds) = %v, want %v", got, 3)
+	}
+	for i, want := range []int{http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusOK} {
+		if got := ds[i].ResponseStatus; got != want {
+			t.Fatalf("ds[%d].ResponseStatus = %v, want %v", i, got, want)
+		}
+	}
+	guids := f.calls()
+	if len(guids) != 3 || guids[0] != ds[0].ID.String() || guids[1] != guids[0] || guids[2] != guids[0] {
+		t.Fatalf("delivery GUIDs = %v, want the first delivery's id %v three times", guids, ds[0].ID)
+	}
+}
+
+// A transport error is retried, and the retries are bounded.
+func TestDeliverRetriesTransportErrorsAtMostRetryDelaysTimes(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.useHTTPClient(t)
+	e.useRetries()
+	w := e.newWebhook(t, "http://no-such-host.invalid:1/", "", ContentTypeJSON, EventPush)
+
+	if err := e.s.Deliver(e.ctx, []models.Webhook{w}, samplePayloadFor(e)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := len(e.deliveries(t, w.ID)); got != 3 {
+		t.Fatalf("len(deliveries) = %v, want %v", got, 3)
+	}
+}
+
+// A 4xx is the receiver's answer, not a failure to reach it: no retry.
+func TestDeliverDoesNotRetryClientErrors(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.useHTTPClient(t)
+	e.useRetries()
+	srv, rec := newReceiver(t, http.StatusNotFound, "")
+	w := e.newWebhook(t, srv.URL, "", ContentTypeJSON, EventPush)
+
+	if err := e.s.Deliver(e.ctx, []models.Webhook{w}, samplePayloadFor(e)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := len(e.deliveries(t, w.ID)); got != 1 {
+		t.Fatalf("len(deliveries) = %v, want %v", got, 1)
+	}
+	if rec.calls != 1 {
+		t.Fatalf("rec.calls = %v, want %v", rec.calls, 1)
+	}
+}
+
+// A retry that would end past retryWindow is not made, so a send that was
+// slow does not hold the sender for more.
+func TestDeliverDoesNotRetryPastWindow(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.useHTTPClient(t)
+	e.useRetries()
+	e.s.retryWindow = time.Nanosecond
+	srv, rec := newReceiver(t, http.StatusInternalServerError, "")
+	w := e.newWebhook(t, srv.URL, "", ContentTypeJSON, EventPush)
+
+	if err := e.s.Deliver(e.ctx, []models.Webhook{w}, samplePayloadFor(e)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := len(e.deliveries(t, w.ID)); got != 1 {
+		t.Fatalf("len(deliveries) = %v, want %v", got, 1)
+	}
+	if rec.calls != 1 {
+		t.Fatalf("rec.calls = %v, want %v", rec.calls, 1)
+	}
+}
+
+// A redelivery is asked for by a person and shows its result at once: it is
+// one attempt.
+func TestRedeliverDoesNotRetry(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.useHTTPClient(t)
+	e.useRetries()
+	srv, rec := newReceiver(t, http.StatusInternalServerError, "")
+	w := e.newWebhook(t, srv.URL, "", ContentTypeJSON, EventPush)
+
+	if err := e.s.Redeliver(e.ctx, w, EventPush, ContentTypeJSON, []byte("{}"), uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := len(e.deliveries(t, w.ID)); got != 1 {
+		t.Fatalf("len(deliveries) = %v, want %v", got, 1)
+	}
+	if rec.calls != 1 {
+		t.Fatalf("rec.calls = %v, want %v", rec.calls, 1)
 	}
 }

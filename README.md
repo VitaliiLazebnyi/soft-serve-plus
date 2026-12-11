@@ -881,7 +881,10 @@ the clones, pushes and SSH sessions in flight 5 seconds to finish. It then
 cuts off whatever is still running and exits with status 0: a transfer cut
 off this way is not an error of the server. Webhook deliveries already
 queued get up to a minute more; a second SIGINT or SIGTERM stops that
-wait, and cuts off the 5 seconds if they still run. SIGHUP does not stop the server: it reloads the TLS certificate, if
+wait, and cuts off the 5 seconds if they still run. Events that arrive during
+shutdown, and deliveries still queued when the minute is over, are recorded as
+undelivered (for up to 10 seconds more), so they can be redelivered; a second
+signal records nothing. SIGHUP does not stop the server: it reloads the TLS certificate, if
 one is set.
 
 ## Server Access
@@ -1560,6 +1563,13 @@ to about the size of the file. On Postgres, autovacuum makes the space
 reusable, and `VACUUM FULL webhook_deliveries` returns it to the system.
 
 A repository can have at most 20 webhooks.
+
+An event whose request fails with a connection error or a 5xx status is sent
+again, at most twice more, 1 and 2 seconds later, and only while that is within
+10 seconds of the first attempt: a receiver that does not answer is not retried
+after its timeout. Each attempt is its own delivery, and they all carry the
+same `X-SoftServe-Delivery` GUID. A 4xx is not retried, and neither is a
+redelivery.
 
 The server sends every event in the background, push and branch/tag events
 included: a push does not wait for the receivers. A push's events are sent

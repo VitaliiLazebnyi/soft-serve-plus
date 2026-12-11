@@ -9,12 +9,15 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/soft-serve/pkg/db"
 	"github.com/charmbracelet/soft-serve/pkg/db/models"
 	"github.com/charmbracelet/soft-serve/pkg/hooks"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
+	"github.com/charmbracelet/soft-serve/pkg/store"
 	"github.com/charmbracelet/soft-serve/pkg/webhook"
 )
 
@@ -806,5 +809,55 @@ func TestForEachPushEventBranchTagNamespace(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("events = %v, want %v", got, want)
+	}
+}
+
+// getRepoStore records the deadline of GetRepoByID's context.
+type getRepoStore struct {
+	store.Store
+	hasDeadline atomic.Bool
+}
+
+func (s *getRepoStore) GetRepoByID(ctx context.Context, h db.Handler, id int64) (models.Repo, error) {
+	_, ok := ctx.Deadline()
+	s.hasDeadline.Store(ok)
+	return s.Store.GetRepoByID(ctx, h, id)
+}
+
+// A push job reads its repository with a deadline, so a database that does
+// not answer cannot hold a sender for good.
+func TestSendPushEventsReadsRepositoryWithDeadline(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	st := &getRepoStore{Store: e.be.store}
+	e.be.store = st
+
+	e.be.sendPushEvents(context.Background(), e.repo.ID(), e.admin, nil, pushSubscribers{})
+
+	if !st.hasDeadline.Load() {
+		t.Fatal("GetRepoByID got a context without a deadline")
+	}
+}
+
+// A push that is still queued when the shutdown wait runs out is recorded as
+// undelivered, and one that arrives after the queue is closed is too.
+func TestAfterPushShutdownRecordsUndelivered(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	id := e.seedHook(t, webhook.EventPush)
+	commit := makeCommit(t, e.be.repoPath("repo"))
+	blockDeliveries(t, e, 10)
+	refs := []hooks.HookArg{{OldSha: zeroSha, NewSha: commit, RefName: "refs/heads/main"}}
+
+	e.be.AfterPush(e.ctx, e.repo, e.admin, refs)
+	ctx, cancel := context.WithDeadline(e.ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	e.be.WaitForDeliveries(ctx)
+	e.be.AfterPush(e.ctx, e.repo, e.admin, refs)
+	e.drainRecordings(t)
+
+	want := []string{errShuttingDown.Error(), errShuttingDown.Error()}
+	if got := e.deliveryErrors(t, id); !slices.Equal(got, want) {
+		t.Fatalf("request errors = %q, want %q", got, want)
 	}
 }

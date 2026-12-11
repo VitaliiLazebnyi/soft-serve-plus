@@ -111,7 +111,10 @@ func newTestEnvOn(t *testing.T, cfg *config.Config, dbx *db.DB) *testEnv {
 		t.Fatal(err)
 	}
 
-	return &testEnv{ctx: ctx, dbx: dbx, ds: ds, cfg: cfg, s: NewSender(cfg, dbx, ds, nil), owner: owner, repo: repo}
+	// Tests that are not about retries expect one attempt per delivery.
+	s := NewSender(cfg, dbx, ds, nil)
+	s.retryDelays = nil
+	return &testEnv{ctx: ctx, dbx: dbx, ds: ds, cfg: cfg, s: s, owner: owner, repo: repo}
 }
 
 // newWebhook stores an active webhook on the test repository that receives the

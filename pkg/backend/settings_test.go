@@ -81,7 +81,11 @@ func openTestBackend(t *testing.T, logger *charmlog.Logger, query string) (*Back
 	if err := migrate.Migrate(ctx, dbx, cfg, nil); err != nil {
 		t.Fatal(err)
 	}
-	return New(cfg, dbx, database.New(nil), logger), cfg
+	be := New(cfg, dbx, database.New(nil), logger)
+	// Most tests count one attempt per delivery; retries have their own tests
+	// in the webhook package.
+	be.webhooks.SetRetryDelays()
+	return be, cfg
 }
 
 // levelOf is the access level Readable gives user's account on repo.
