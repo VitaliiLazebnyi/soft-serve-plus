@@ -216,7 +216,8 @@ var ErrAccessTimeout = errors.New("access lookup timed out")
 
 // accessLookup returns a context for one access lookup under ctx, and a
 // function that releases it and maps the lookup's error: one caused by the
-// lookup's own deadline, not by ctx ending, wraps ErrAccessTimeout.
+// lookup's own deadline, not by ctx ending, wraps ErrAccessTimeout and
+// the deadline error.
 func (d *Backend) accessLookup(ctx context.Context) (context.Context, func(error) error) {
 	limit := d.accessTimeout
 	if limit == 0 {
@@ -226,6 +227,12 @@ func (d *Backend) accessLookup(ctx context.Context) (context.Context, func(error
 	return lctx, func(err error) error {
 		defer cancel()
 		if err != nil && !errors.Is(err, ErrAccessTimeout) && ctx.Err() == nil && errors.Is(lctx.Err(), context.DeadlineExceeded) {
+			// The Postgres driver reports a statement the deadline ended
+			// as a cancelled query (57014), which does not wrap the
+			// deadline error, so it is added here.
+			if !errors.Is(err, context.DeadlineExceeded) {
+				err = fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+			}
 			return fmt.Errorf("%w after %v: %w", ErrAccessTimeout, limit, err)
 		}
 		return err
