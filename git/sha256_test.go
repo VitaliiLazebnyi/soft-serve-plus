@@ -1,7 +1,10 @@
 package git
 
 import (
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -170,4 +173,54 @@ func TestInitFormatSHA1(t *testing.T) {
 			t.Fatalf("InitFormat(%q) object format = %q, want sha1", format, got)
 		}
 	}
+}
+
+// fakeGitVersion makes InitFormat see an installed git of version v.
+func fakeGitVersion(t *testing.T, v Version) {
+	t.Helper()
+	saved := binVersion
+	binVersion = func(context.Context) (Version, error) { return v, nil }
+	t.Cleanup(func() { binVersion = saved })
+}
+
+func TestInitFormatOldGit(t *testing.T) {
+	fakeGitVersion(t, Version{Major: 2, Minor: 28, Patch: 1})
+
+	path := filepath.Join(t.TempDir(), "r")
+	_, err := InitFormat(t.Context(), path, true, "sha256")
+	if !errors.Is(err, ErrObjectFormatUnsupported) {
+		t.Fatalf("InitFormat(sha256) error = %v, want ErrObjectFormatUnsupported", err)
+	}
+	if _, statErr := os.Stat(path + ".git"); statErr == nil {
+		t.Error("InitFormat(sha256) created a repository on an old git")
+	}
+}
+
+// TestInitFormatSHA1OnOldGit stands in for git 2.28 with a git that fails on
+// --object-format, as that one does.
+func TestInitFormatSHA1OnOldGit(t *testing.T) {
+	fakeGitVersion(t, Version{Major: 2, Minor: 28})
+	dir := t.TempDir()
+	log := filepath.Join(dir, "args")
+	script := filepath.Join(dir, "bin", "git")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "#!/bin/sh\necho \"$@\" >> " + log + "\ncase \"$*\" in *object-format*) echo 'unknown option' >&2; exit 129;; esac\nexec " + realGit(t) + " \"$@\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(script)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := InitFormat(t.Context(), filepath.Join(dir, "r"), true, "sha1"); err != nil {
+		t.Fatalf("InitFormat(sha1) on an old git: %v", err)
+	}
+}
+
+func realGit(t *testing.T) string {
+	t.Helper()
+	p, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	return p
 }
