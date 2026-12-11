@@ -1512,9 +1512,12 @@ ssh -p 23231 localhost repo blob soft-serve-plus cmd/soft/main.go -c -l
 
 ```
 
-Binary files are not printed unless you add `--raw`. The output always ends
-with an added newline, so to get a byte-exact copy of a file, clone the
-repository instead.
+Binary files are not printed unless you add `--raw`. Plain output (without
+`-c` or `-l`) is the file byte for byte, with no newline added, so it can be
+piped. If the SSH session has a terminal (`ssh -t`), the output is instead
+stripped of escape sequences and control characters, and ends with a newline;
+use `--raw` or omit `-t` to get the exact bytes. `repo commit --patch` is
+treated the same way.
 
 ### Repository webhooks
 

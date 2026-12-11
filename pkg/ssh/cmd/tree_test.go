@@ -125,7 +125,7 @@ func TestRepoTreeTruncated(t *testing.T) {
 		t.Errorf("tree of an entry past the cap = %q, %q, %v", stdout, stderr, err)
 	}
 	stdout, _, err = runRepoOutput(t, ctx, "blob", "diffs", last)
-	if err != nil || stdout != "x\n" {
+	if err != nil || stdout != "x" {
 		t.Errorf("blob of an entry past the cap = %q, %v", stdout, err)
 	}
 }

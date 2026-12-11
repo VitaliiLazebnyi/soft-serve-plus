@@ -48,7 +48,7 @@ func (cmds *Commands) commitCommand() *cobra.Command {
 			// for byte, as git prints it, binary changes included. It is
 			// cut only by its total size, and a cut one is not printed at
 			// all: git apply would apply the files before the cut and
-			// succeed.
+			// succeed. In a session with a terminal it is sanitised.
 			if patchOnly && !color {
 				p, err := r.Patch(commit)
 				if err != nil {
@@ -57,7 +57,13 @@ func (cmds *Commands) commitCommand() *cobra.Command {
 				if p.Truncated {
 					return fmt.Errorf("patch truncated at %d bytes; not printed, as a cut patch could be applied in part: clone the repository and use git format-patch or git diff instead", git.PatchLimits().Bytes)
 				}
-				cmd.Print(p.Patch)
+				out := p.Patch
+				// Piped, the patch must stay exact; a terminal must not
+				// receive the escape sequences a file in it can carry.
+				if hasPty(cmd.Context()) {
+					out = termtext.Sanitize(out)
+				}
+				cmd.Print(out)
 				return nil
 			}
 
