@@ -22,6 +22,13 @@ var errTooManyGitProcesses = errors.New("too many git operations running, try ag
 // multiply: 256 connections of 10 sessions each could otherwise run
 // thousands of pack builds, each a process of its own. A zero limit turns
 // that check off.
+//
+// A quarter of each limit is kept for sessions of an account or an admin:
+// anonymous sessions, which need no registered key, may fill the rest and no
+// more, so they cannot lock the accounts out of the server or of their own
+// address. Sessions from loopback only count towards the total, as for HTTP
+// and the git daemon: a proxy on the same host connects from there and
+// every client behind it would share one address's share.
 type gitLimiter struct {
 	max      int
 	maxPerIP int
@@ -41,8 +48,8 @@ func newGitLimiter(maxTotal, maxPerIP int) *gitLimiter {
 
 // gitClientKey returns the key the client of the session ctx belongs to is
 // counted under; see clientaddr.Prefix. ok is false when the context has no
-// session or its address carries no IP, such as a pipe in tests; such a
-// session only counts towards the total.
+// session or its address carries no IP (such as a pipe in tests), or a
+// loopback one; such a session only counts towards the total.
 func gitClientKey(ctx context.Context) (netip.Prefix, bool) {
 	s := SessionFromContext(ctx)
 	if s == nil {
@@ -62,20 +69,33 @@ func gitClientKey(ctx context.Context) (netip.Prefix, bool) {
 		}
 		ip = ap.Addr()
 	}
+	if ip.Unmap().IsLoopback() {
+		return netip.Prefix{}, false
+	}
 	return clientaddr.Prefix(ip)
+}
+
+// anonymousCap is how many of limit places a session without an account may
+// take: all but a quarter, which stay for accounts. A limit of 0 is none.
+func anonymousCap(limit int) int {
+	return limit - limit/4
 }
 
 // acquire reserves a place for a git process for the session of ctx. It
 // returns a release function, or errTooManyGitProcesses when a limit is
-// reached.
-func (l *gitLimiter) acquire(ctx context.Context) (func(), error) {
+// reached. An anonymous session reaches it earlier; see gitLimiter.
+func (l *gitLimiter) acquire(ctx context.Context, anonymous bool) (func(), error) {
 	key, hasKey := gitClientKey(ctx)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.max > 0 && l.total >= l.max {
+	maxTotal, maxPerIP := l.max, l.maxPerIP
+	if anonymous {
+		maxTotal, maxPerIP = anonymousCap(maxTotal), anonymousCap(maxPerIP)
+	}
+	if l.max > 0 && l.total >= maxTotal {
 		return nil, errTooManyGitProcesses
 	}
-	if hasKey && l.maxPerIP > 0 && l.perIP[key] >= l.maxPerIP {
+	if hasKey && l.maxPerIP > 0 && l.perIP[key] >= maxPerIP {
 		return nil, errTooManyGitProcesses
 	}
 	l.total++
