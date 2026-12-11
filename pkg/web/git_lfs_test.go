@@ -1985,3 +1985,50 @@ func TestAcceptsLFS(t *testing.T) {
 		}
 	}
 }
+
+// TestLFSMaxObjectSize checks that an object over lfs.max_object_size is
+// refused with 413 by the upload batch and by the upload itself, which reads
+// none of its body, and that 0 lifts the limit.
+func TestLFSMaxObjectSize(t *testing.T) {
+	t.Parallel()
+	const content = "hello lfs"
+	oid := sha256Hex(content)
+	size := int64(len(content))
+
+	t.Run("over the limit", func(t *testing.T) {
+		t.Parallel()
+		e := newLFSUploadEnv(t)
+		e.env.cfg.LFS.MaxObjectSize = size - 1
+
+		resp := e.batchUpload(t, lfs.Pointer{Oid: oid, Size: size})
+		if len(resp.Objects) != 1 || resp.Objects[0].Error == nil ||
+			resp.Objects[0].Error.Code != http.StatusRequestEntityTooLarge || len(resp.Objects[0].Actions) != 0 {
+			t.Errorf("batch objects = %+v, want one with a 413 error and no actions", resp.Objects)
+		}
+
+		body := &hookReader{r: strings.NewReader(content), hook: func() { t.Error("body read") }}
+		w := e.upload(oid, size, body)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("got status %d, want 413: %s", w.Code, w.Body.String())
+		}
+		if _, err := os.Stat(e.objectPath(oid)); !os.IsNotExist(err) {
+			t.Errorf("object stored over the limit (stat err: %v)", err)
+		}
+		e.assertNoTempFiles(t)
+	})
+
+	for name, limit := range map[string]int64{"at the limit": size, "no limit": 0} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newLFSUploadEnv(t)
+			e.env.cfg.LFS.MaxObjectSize = limit
+			resp := e.batchUpload(t, lfs.Pointer{Oid: oid, Size: size})
+			if len(resp.Objects) != 1 || resp.Objects[0].Error != nil {
+				t.Errorf("batch objects = %+v, want no error", resp.Objects)
+			}
+			if w := e.upload(oid, size, strings.NewReader(content)); w.Code != http.StatusOK {
+				t.Fatalf("got status %d, want 200: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}

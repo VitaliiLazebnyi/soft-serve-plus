@@ -93,6 +93,10 @@ var errReadOnlySession = fmt.Errorf("%w: not allowed in a download session", tra
 // be removed.
 var errMirrorReadOnly = fmt.Errorf("%w: %w", transfer.ErrForbidden, proto.ErrMirrorReadOnly)
 
+// errObjectTooLarge is the failure of an upload batch or an upload of an
+// object over the configured lfs.max_object_size.
+var errObjectTooLarge = fmt.Errorf("%w: object too large", transfer.ErrForbidden)
+
 // Transfer serves a git-lfs-transfer session for repo, reading the client's
 // commands from in and answering on out, until the client quits or ctx is
 // done. op is the session's operation, lfs.OperationDownload or
@@ -183,6 +187,12 @@ func processCommands(p *transfer.Processor, op string, logger *log.Logger) (err 
 	return p.ProcessCommands(op)
 }
 
+// tooLarge reports whether an object of size is over lfs.max_object_size.
+func (t *lfsTransfer) tooLarge(size int64) bool {
+	max := t.cfg.LFS.MaxObjectSize
+	return max > 0 && size > max
+}
+
 // Batch implements transfer.Backend.
 //
 // Each object costs a storage stat and database lookups, so a batch holds at
@@ -202,6 +212,9 @@ func (t *lfsTransfer) Batch(op string, pointers []transfer.BatchItem, _ transfer
 		p := transfer.Pointer{Oid: pointers[i].Oid, Size: pointers[i].Size}
 		if !p.IsValid() {
 			return pointers, errInvalidOid
+		}
+		if op == lfs.OperationUpload && t.tooLarge(pointers[i].Size) {
+			return pointers, errObjectTooLarge
 		}
 	}
 
@@ -304,6 +317,11 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 	if size < 0 {
 		_, _ = io.Copy(io.Discard, r)
 		return fmt.Errorf("%w: invalid object size %d", transfer.ErrParseError, size)
+	}
+
+	if t.tooLarge(size) {
+		_, _ = io.Copy(io.Discard, r)
+		return errObjectTooLarge
 	}
 
 	// Read at most one byte past the declared size, then drain whatever is

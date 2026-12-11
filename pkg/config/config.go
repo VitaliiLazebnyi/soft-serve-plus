@@ -234,6 +234,12 @@ type LFSConfig struct {
 	// SSHEnabled is whether or not Git LFS over SSH is enabled.
 	// This is only used if LFS is enabled.
 	SSHEnabled bool `env:"SSH_ENABLED" yaml:"ssh_enabled"`
+
+	// MaxObjectSize is the largest LFS object, in bytes, that an upload
+	// batch offers to take and that an upload stores, over HTTP and SSH.
+	// Without it a client can fill the disk with one object. 0 means no
+	// limit.
+	MaxObjectSize int64 `env:"MAX_OBJECT_SIZE" yaml:"max_object_size"`
 }
 
 // JobsConfig is the configuration for cron jobs.
@@ -458,6 +464,7 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_DB_MAX_OPEN_CONNS=%d", c.DB.MaxOpenConns),
 		fmt.Sprintf("SOFT_SERVE_LFS_ENABLED=%t", c.LFS.Enabled),
 		fmt.Sprintf("SOFT_SERVE_LFS_SSH_ENABLED=%t", c.LFS.SSHEnabled),
+		fmt.Sprintf("SOFT_SERVE_LFS_MAX_OBJECT_SIZE=%d", c.LFS.MaxObjectSize),
 		fmt.Sprintf("SOFT_SERVE_JOBS_MIRROR_PULL=%s", c.Jobs.MirrorPull),
 		fmt.Sprintf("SOFT_SERVE_WEBHOOK_ALLOWED_HOSTS=%s", strings.Join(c.Webhook.AllowedHosts, ",")),
 	}...)
@@ -989,6 +996,9 @@ func DefaultConfig() *Config {
 		LFS: LFSConfig{
 			Enabled:    true,
 			SSHEnabled: false,
+			// 5 GiB, the size S3 caps a single upload at and well above
+			// what git LFS is normally used for.
+			MaxObjectSize: 5 << 30,
 		},
 		Jobs: JobsConfig{
 			MirrorPull: "@every 10m",
@@ -1185,6 +1195,7 @@ func (c *Config) checkNotNegative() error {
 		{"http.idle_timeout", int64(c.HTTP.IdleTimeout), noTimeout},
 		{"http.max_connections", int64(c.HTTP.MaxConnections), noLimit},
 		{"http.max_connections_per_ip", int64(c.HTTP.MaxConnectionsPerIP), noLimit},
+		{"lfs.max_object_size", c.LFS.MaxObjectSize, noLimit},
 		{"max_repos_per_user", int64(c.MaxReposPerUser), noLimit},
 		{"ssh.max_connections", int64(c.SSH.MaxConnections), noLimit},
 		{"ssh.max_connections_per_ip", int64(c.SSH.MaxConnectionsPerIP), noLimit},
