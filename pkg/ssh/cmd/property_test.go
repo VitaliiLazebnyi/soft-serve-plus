@@ -109,6 +109,7 @@ func TestMirrorRefusesRefDeletes(t *testing.T) {
 	for _, args := range [][]string{
 		{"branch", "delete", "m", "main"},
 		{"tag", "delete", "m", "v1"},
+		{"branch", "default", "m", "other"},
 	} {
 		if err := runRepo(t, adminCtx, args...); !errors.Is(err, proto.ErrMirrorReadOnly) {
 			t.Errorf("repo %v on a mirror: got %v, want ErrMirrorReadOnly", args, err)

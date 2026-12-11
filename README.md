@@ -1703,7 +1703,13 @@ Repositories whose hooks were written by an older version keep calling
 `soft hook` until you run `soft admin sync-hooks` (or start the server once
 with `--sync-hooks`); they keep working meanwhile.
 
-Hooks run only for a push, over SSH or HTTP. Besides what git sets (such as
+`soft repo branch delete` and `soft repo tag delete` run the repository's
+`pre-receive` and `update` hooks, and so the hooks in `hooks/update.d/` and the
+global `update` and `pre-receive` hooks, for the deleted ref, as a push that
+deletes it would. A hook that exits non-zero refuses the delete and its output
+is shown to the client. They run no `post-receive` or `post-update` hook.
+
+Hooks run only for a push and those two commands, over SSH or HTTP. Besides what git sets (such as
 `GIT_DIR` and `GIT_PUSH_OPTION_*`), they get:
 
 - `SOFT_SERVE_REPO_NAME`: the repository's name;
