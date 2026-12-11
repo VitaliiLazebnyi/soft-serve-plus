@@ -294,8 +294,8 @@ ssh:
   # The signature algorithms the SSH server accepts for client public key
   # authentication. When empty, the server accepts every algorithm
   # golang.org/x/crypto/ssh considers secure, which leaves out the SHA-1 based
-  # ssh-rsa. (The key exchanges, ciphers and MACs are always the ones x/crypto
-  # considers secure, without hmac-sha1.) RSA keys still work through
+  # ssh-rsa signature. (The key exchanges, ciphers and MACs are always the ones
+  # x/crypto considers secure, without hmac-sha1.) RSA keys still work through
   # rsa-sha2-256 and rsa-sha2-512, which OpenSSH 7.2 and later use. DSA keys
   # (ssh-dss) are not supported. Names x/crypto does not implement are
   # rejected at startup. A list replaces the default, so to let an old client
@@ -694,9 +694,9 @@ ssh:
     - "ssh-rsa" # legacy, appended
 ```
 
-Add the `ssh-mldsa-*` and `ssh-mldsa44-ed25519` names from the note above to the
-`public_key_auth_algorithms` list if your build accepts them and you want to
-keep them.
+Add the `ssh-mldsa-*` and `ssh-mldsa44-ed25519` names from the note above to
+the `public_key_auth_algorithms` list if your build accepts them and you want
+to keep them.
 
 #### Database Configuration
 

@@ -37,8 +37,8 @@ func DefaultSSHMACs() []string {
 // SSH server accepts for client public key authentication when
 // ssh.public_key_auth_algorithms is empty: every algorithm x/crypto
 // considers secure. This leaves out the SHA-1 based ssh-rsa signatures that
-// x/crypto still accepts by default. RSA keys keep working
-// through rsa-sha2-256 and rsa-sha2-512.
+// x/crypto still accepts by default. RSA keys keep working through
+// rsa-sha2-256 and rsa-sha2-512.
 func DefaultSSHPublicKeyAuthAlgorithms() []string {
 	return slices.Clone(ssh.SupportedAlgorithms().PublicKeyAuths)
 }
