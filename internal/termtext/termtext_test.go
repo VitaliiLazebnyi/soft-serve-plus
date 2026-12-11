@@ -42,3 +42,28 @@ func TestSanitize(t *testing.T) {
 		})
 	}
 }
+
+func TestKeepStyles(t *testing.T) {
+	cases := []struct {
+		name, in, out string
+	}{
+		{"plain", "a\n\tb", "a\n\tb"},
+		{"sgr", "\x1b[1;38;5;8mx\x1b[0m", "\x1b[1;38;5;8mx\x1b[0m"},
+		{"truecolor", "\x1b[38;2;8;8;8mx", "\x1b[38;2;8;8;8mx"},
+		{"conceal", "a\x1b[8mb", "ab"},
+		{"conceal in list", "a\x1b[1;8mb", "ab"},
+		{"cursor", "a\x1b[2Jb", "ab"},
+		{"private sgr", "a\x1b[?1mb", "ab"},
+		{"osc 8", "\x1b]8;;http://evil\x1b\\link\x1b]8;;\x1b\\", "link"},
+		{"apc", "a\x1b_Gf=1;A\x1b\\b", "ab"},
+		{"dcs", "a\x1bPq\x1b\\b", "ab"},
+		{"bel", "a\x07b", "ab"},
+		{"lone esc", "a\x1b", "a"},
+		{"c1", "a\u009b31mb", "a31mb"},
+	}
+	for _, c := range cases {
+		if got := KeepStyles(c.in); got != c.out {
+			t.Errorf("%s: KeepStyles(%q) = %q, want %q", c.name, c.in, got, c.out)
+		}
+	}
+}
