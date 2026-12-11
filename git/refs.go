@@ -89,6 +89,30 @@ func (r *Repository) DeleteTag(tag string) error {
 	})
 }
 
+// ErrRefChanged is returned by DeleteRef when the ref no longer holds the ID
+// the caller expected, or no longer exists.
+var ErrRefChanged = errors.New("ref changed")
+
+// DeleteRef deletes the full ref name ref, which must hold oldID, and
+// returns ErrRefChanged when it holds another ID or is gone, so a ref
+// that moved after the caller read it is not deleted. A symbolic ref is
+// deleted itself, not what it points at. Like DeleteBranch, it finishes
+// once started.
+func (r *Repository) DeleteRef(ref, oldID string) error {
+	ctx := context.WithoutCancel(r.ctx)
+	_, err := NewCommand(ctx, "update-ref", "-d", "--no-deref", "--end-of-options", ref, oldID).
+		AddOptions(r.writeOptions(ctx)).RunInDir(r.Path)
+	if err == nil {
+		return nil
+	}
+	// git's message for a mismatch is not stable, so the ref is read again.
+	cur, rerr := r.gm.ShowRefVerify(ref, git.ShowRefVerifyOptions{CommandOptions: git.CommandOptions{Context: ctx}})
+	if errors.Is(rerr, git.ErrReferenceNotExist) || (rerr == nil && cur != oldID) {
+		return ErrRefChanged
+	}
+	return err
+}
+
 // LatestCommitTime returns the committer date of the most recently committed
 // ref tip, as git-module's LatestCommitTime does.
 func (r *Repository) LatestCommitTime() (time.Time, error) {

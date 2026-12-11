@@ -2,9 +2,11 @@ package git
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -142,5 +144,31 @@ func TestRefReadsUnderContext(t *testing.T) {
 		if err := fn(); err == nil {
 			t.Errorf("%s under a cancelled context succeeded", name)
 		}
+	}
+}
+
+// DeleteRef deletes a ref that holds the expected ID, and leaves one that
+// moved or is gone, reporting ErrRefChanged.
+func TestDeleteRef(t *testing.T) {
+	t.Parallel()
+	repo, _ := setupTestRepo(t)
+	id, err := repo.ShowRefVerify("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDatedGit(t, repo.Path, "2020-01-02T00:00:00Z", "update-ref", "refs/heads/gone", id)
+	if err := repo.DeleteRef("refs/heads/gone", id); err != nil {
+		t.Fatalf("DeleteRef = %v", err)
+	}
+	if err := repo.DeleteRef("refs/heads/gone", id); !errors.Is(err, ErrRefChanged) {
+		t.Fatalf("DeleteRef of a missing ref = %v, want ErrRefChanged", err)
+	}
+	runDatedGit(t, repo.Path, "2020-01-02T00:00:00Z", "update-ref", "refs/heads/moved", id)
+	other := strings.Repeat("1", len(id))
+	if err := repo.DeleteRef("refs/heads/moved", other); !errors.Is(err, ErrRefChanged) {
+		t.Fatalf("DeleteRef with a stale ID = %v, want ErrRefChanged", err)
+	}
+	if _, err := repo.ShowRefVerify("refs/heads/moved"); err != nil {
+		t.Fatalf("the moved ref was deleted: %v", err)
 	}
 }
