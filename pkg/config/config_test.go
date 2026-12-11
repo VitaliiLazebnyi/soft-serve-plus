@@ -1902,6 +1902,17 @@ func TestDefaultMaxTimeout(t *testing.T) {
 	}
 }
 
+// A git client pauses between its requests, such as between ls-refs and
+// fetch, and the daemon must not close the connection in that pause. The
+// default is the HTTP server's 60 seconds, the other transport for git, not
+// the 3 seconds that cut such a fetch off.
+func TestGitIdleTimeoutDefault(t *testing.T) {
+	cfg := DefaultConfig()
+	if got := cfg.Git.IdleTimeout; got < 60 {
+		t.Fatalf("cfg.Git.IdleTimeout = %d, want at least 60 seconds", got)
+	}
+}
+
 func TestHTTPLimitsRejectNegative(t *testing.T) {
 	for _, tc := range []struct {
 		name string
