@@ -310,10 +310,56 @@ type deadlineWriter struct {
 	d *deadlines
 }
 
+var _ io.ReaderFrom = (*deadlineWriter)(nil)
+
 // Write implements http.ResponseWriter.
 func (w *deadlineWriter) Write(p []byte) (n int, err error) {
 	w.d.write(func() { n, err = w.ResponseWriter.Write(p) })
 	return n, err
+}
+
+// readFromChunk is the most ReadFrom hands the underlying writer at once.
+// Each chunk gets its own idle deadline: a sendfile cannot be interrupted to
+// move the deadline along, so one deadline over a whole file would cut off a
+// slow but steady download. A client that stops reading stalls the chunk in
+// progress and times out as it would on a Write.
+const readFromChunk = 256 << 10
+
+// ReadFrom implements io.ReaderFrom. It passes src to the underlying
+// writer's ReadFrom, so the server can send a file with sendfile, a chunk at
+// a time, each bound by the idle deadline. Without an underlying ReadFrom it
+// copies through Write.
+func (w *deadlineWriter) ReadFrom(src io.Reader) (n int64, err error) {
+	rf, ok := w.ResponseWriter.(io.ReaderFrom)
+	if !ok {
+		return io.Copy(writerOnly{w}, src)
+	}
+	// The server's sendfile only recognizes a file, or a limit over one, so
+	// take the limit apart and pass each chunk as a single limit.
+	r := src
+	outer, _ := src.(*io.LimitedReader)
+	if outer != nil {
+		r = outer.R
+	}
+	for {
+		size := int64(readFromChunk)
+		if outer != nil {
+			if outer.N <= 0 {
+				return n, nil
+			}
+			size = min(size, outer.N)
+		}
+		var m int64
+		w.d.write(func() { m, err = rf.ReadFrom(&io.LimitedReader{R: r, N: size}) })
+		n += m
+		if outer != nil {
+			outer.N -= m
+		}
+		// A short chunk means src is exhausted.
+		if err != nil || m < size {
+			return n, err
+		}
+	}
 }
 
 // Flush implements http.Flusher.
