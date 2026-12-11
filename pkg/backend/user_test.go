@@ -1280,9 +1280,11 @@ func TestUserByAccessToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Creating a token deletes the user's expired ones, this one included,
+	// so it is refused as unknown rather than as expired.
 	_, err = be.UserByAccessToken(ctx, expired)
-	if !errors.Is(err, proto.ErrTokenExpired) {
-		t.Fatal("not true: errors.Is(err, proto.ErrTokenExpired)")
+	if !errors.Is(err, proto.ErrUserNotFound) {
+		t.Fatalf("err = %v, want ErrUserNotFound", err)
 	}
 
 	_, err = be.UserByAccessToken(ctx, "not-a-token")
