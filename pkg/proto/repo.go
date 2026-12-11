@@ -52,6 +52,10 @@ type RepositoryOptions struct {
 	Hidden      bool
 	LFS         bool
 	LFSEndpoint string
+	// ObjectFormat is the hash algorithm of a repository created empty,
+	// "sha1" or "sha256"; empty means the server's default_object_format.
+	// An import ignores it: the clone keeps its source's format.
+	ObjectFormat string
 }
 
 // RepositoryDefaultBranch returns the default branch of a repository, read

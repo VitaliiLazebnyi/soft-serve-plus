@@ -383,10 +383,10 @@ func parseLsTreeRecord(rec []byte) (*TreeEntry, error) {
 	return e, nil
 }
 
-// isFullHexID reports whether id is a full-length SHA-1 object ID in
-// lower-case hex, as git prints it.
+// isFullHexID reports whether id is a full-length SHA-1 or SHA-256 object ID
+// in lower-case hex, as git prints it.
 func isFullHexID(id []byte) bool {
-	if len(id) != 40 {
+	if len(id) != 40 && len(id) != 64 {
 		return false
 	}
 	for _, c := range id {

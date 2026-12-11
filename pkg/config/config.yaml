@@ -335,6 +335,14 @@ webhook:
 # public).
 #default_private: false
 
+# Hash algorithm of repositories created empty: repo create without
+# --object-format, push-to-create and default_repo. "sha1" (the default) or
+# "sha256". A push-to-create must come from a repository of this format. An
+# imported repository keeps the format of its source, and existing
+# repositories are never converted. SHA-1 and SHA-256 repositories are served
+# side by side.
+#default_object_format: sha1
+
 # Name of a repository to create automatically on boot if it doesn't already
 # exist. Empty disables this behavior.
 #default_repo: ""
