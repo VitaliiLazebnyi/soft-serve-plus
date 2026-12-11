@@ -774,7 +774,8 @@ func (c *Config) readEnv() error {
 
 // otherEnv are the SOFT_SERVE_* variables the program reads or sets
 // besides the settings: the config file's location, what the server sets
-// for hooks (see hooks.Environ) and what the test builds read.
+// for hooks (see hooks.Environ), the logging and colour switches Load and
+// the child processes read directly, and what the test builds read.
 var otherEnv = []string{
 	"SOFT_SERVE_CONFIG_LOCATION",
 	"SOFT_SERVE_REPO_NAME",
@@ -783,6 +784,11 @@ var otherEnv = []string{
 	"SOFT_SERVE_USERNAME",
 	"SOFT_SERVE_PUSH_REFS",
 	"SOFT_SERVE_HOOK_CONFIG",
+	"SOFT_SERVE_BIN_PATH",
+	"SOFT_SERVE_DEBUG",
+	"SOFT_SERVE_VERBOSE",
+	"SOFT_SERVE_NO_COLOR",
+	"SOFT_SERVE_DISABLE_RACE_CHECKS",
 	"SOFT_SERVE_TESTRUN",
 	"SOFT_SERVE_DB_DRIVER",
 	"SOFT_SERVE_DB_DATA_SOURCE",
