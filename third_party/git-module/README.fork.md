@@ -9,6 +9,8 @@ the root go.mod. It differs from upstream in SHA-256 repository support:
 - `EmptyIDSHA256` is the 64-zero ID.
 - Tree and blame parsing read an ID of either length.
 - `InitOptions.ObjectFormat` passes `--object-format` to git init.
+- Diff parsing reads file modes as 32-bit octal values, which every git
+  mode fits, so converting one to `EntryMode` cannot overflow.
 
 Upstream's tests are left out but for sha1_test.go: they need upstream's
 test repository and network access. Doc comments use a placeholder,
