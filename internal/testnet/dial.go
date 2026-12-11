@@ -33,17 +33,30 @@ var dialContext = (&net.Dialer{}).DialContext
 // so a server that is down or slow still fails its test. Each retry is
 // written to stderr, so the stall stays visible in the test output.
 //
-// Dial is for test clients only; the server's own dials never retry.
+// Dial is for test clients only; the server's own dials never retry, except
+// the webhook client of the soft binary the testscript suite builds (see
+// Retrying).
 func Dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	var err error
-	for attempt := 1; ; attempt++ {
-		var c net.Conn
-		c, err = dialContext(ctx, network, addr)
-		if err == nil || !ConnectTimedOut(err) || ctx.Err() != nil || attempt == maxDialAttempts {
-			return c, err
+	return Retrying(dialContext)(ctx, network, addr)
+}
+
+// Retrying returns a dial function that dials with dial and tries again, up to
+// maxDialAttempts in all, when the connect itself timed out, as Dial does.
+// It is for a test build of the server whose own client has to reach a
+// loopback receiver: pkg/webhook's webhooktest build wraps the SSRF-protected
+// webhook client's dialer with it, so every check still runs on each attempt.
+func Retrying(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var err error
+		for attempt := 1; ; attempt++ {
+			var c net.Conn
+			c, err = dial(ctx, network, addr)
+			if err == nil || !ConnectTimedOut(err) || ctx.Err() != nil || attempt == maxDialAttempts {
+				return c, err
+			}
+			fmt.Fprintf(os.Stderr, "testnet: connect to %s timed out (attempt %d of %d), trying again: %v\n",
+				addr, attempt, maxDialAttempts, err)
 		}
-		fmt.Fprintf(os.Stderr, "testnet: connect to %s timed out (attempt %d of %d), trying again: %v\n",
-			addr, attempt, maxDialAttempts, err)
 	}
 }
 
