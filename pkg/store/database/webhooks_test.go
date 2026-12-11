@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1077,5 +1078,76 @@ func TestWebhookIDsBeyondColumnRange(t *testing.T) {
 	}
 	if _, err := s.GetWebhookByID(ctx, dbx, 7, wid); err != nil {
 		t.Errorf("GetWebhookByID(%d) = %v, want the webhook", wid, err)
+	}
+}
+
+// The events of all of a repository's webhooks and the subscribers of
+// several events each come from one query, with the same rows the
+// per-webhook and per-event reads return.
+func TestWebhookEventsAndSubscriptionsByRepoID(t *testing.T) {
+	ctx, dbx := newWebhookTestDB(t)
+	s := &Store{}
+	mk := func(repo int64, url string, active bool, events ...int) int64 {
+		id, err := s.CreateWebhook(ctx, dbx, models.Webhook{RepoID: repo, URL: url, Active: active})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CreateWebhookEvents(ctx, dbx, id, events); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a := mk(7, "https://93.184.216.34/a", true, 3, 1)
+	b := mk(7, "https://93.184.216.34/b", false, 1, 2)
+	c := mk(7, "https://93.184.216.34/c", true, 2)
+	mk(8, "https://93.184.216.34/d", true, 1)
+
+	evs, err := s.GetWebhookEventsByRepoID(ctx, dbx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []models.WebhookEvent
+	for _, id := range []int64{a, b, c} {
+		es, err := s.GetWebhookEventsByWebhookID(ctx, dbx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, es...)
+	}
+	slices.SortFunc(want, func(x, y models.WebhookEvent) int { return int(x.ID - y.ID) })
+	if len(evs) != 5 {
+		t.Fatalf("len(evs) = %v, want 5", len(evs))
+	}
+	for i := range evs {
+		if evs[i].ID != want[i].ID || evs[i].WebhookID != want[i].WebhookID || evs[i].Event != want[i].Event {
+			t.Fatalf("evs[%d] = %+v, want %+v", i, evs[i], want[i])
+		}
+	}
+
+	subs, err := s.GetWebhookSubscriptionsByRepoIDWhereEvent(ctx, dbx, 7, []int{1, 2, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		id int64
+		ev int
+	}
+	var got []row
+	for _, r := range subs {
+		got = append(got, row{r.ID, r.Event})
+		if !r.Active || r.RepoID != 7 || r.URL == "" {
+			t.Fatalf("subscription %+v: want an active webhook of repo 7 with its fields", r)
+		}
+	}
+	if w := []row{{a, 1}, {a, 3}, {c, 2}}; !reflect.DeepEqual(got, w) {
+		t.Fatalf("subscriptions = %v, want %v", got, w)
+	}
+
+	subs, err = s.GetWebhookSubscriptionsByRepoIDWhereEvent(ctx, dbx, 7, []int{3})
+	if err != nil || len(subs) != 1 || subs[0].ID != a {
+		t.Fatalf("subscriptions for event 3 = %v, %v; want webhook %d", subs, err, a)
+	}
+	if subs, err = s.GetWebhookSubscriptionsByRepoIDWhereEvent(ctx, dbx, 7, nil); err != nil || len(subs) != 0 {
+		t.Fatalf("subscriptions for no events = %v, %v; want none", subs, err)
 	}
 }

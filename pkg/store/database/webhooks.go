@@ -138,6 +138,39 @@ func (*Store) GetWebhookEventsByWebhookID(ctx context.Context, h db.Handler, web
 	return whes, err
 }
 
+// GetWebhookEventsByRepoID implements store.Store.
+func (*Store) GetWebhookEventsByRepoID(ctx context.Context, h db.Handler, repoID int64) ([]models.WebhookEvent, error) {
+	query := h.Rebind(`SELECT ` + webhookEventColumnsQualified + `
+			FROM webhook_events
+			INNER JOIN webhooks ON webhooks.id = webhook_events.webhook_id
+			WHERE webhooks.repo_id = ?
+			ORDER BY webhook_events.id;`)
+	var whes []models.WebhookEvent
+	err := h.SelectContext(ctx, &whes, query, repoID)
+	return whes, err
+}
+
+// GetWebhookSubscriptionsByRepoIDWhereEvent implements store.Store. Like
+// GetWebhooksByRepoIDWhereEvent it leaves out inactive webhooks.
+func (*Store) GetWebhookSubscriptionsByRepoIDWhereEvent(ctx context.Context, h db.Handler, repoID int64, events []int) ([]models.WebhookSubscription, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
+
+	args := []any{repoID, true}
+	for _, e := range events {
+		args = append(args, e)
+	}
+	query := h.Rebind(`SELECT ` + webhookColumnsQualified + `, webhook_events.event AS event
+			FROM webhooks
+			INNER JOIN webhook_events ON webhook_events.webhook_id = webhooks.id
+			WHERE webhooks.repo_id = ? AND webhooks.active = ? AND webhook_events.event IN (` + placeholders(len(events)) + `)
+			ORDER BY webhooks.id, webhook_events.event;`)
+	var subs []models.WebhookSubscription
+	err := h.SelectContext(ctx, &subs, query, args...)
+	return subs, err
+}
+
 // GetWebhooksByRepoID implements store.Store.
 func (*Store) GetWebhooksByRepoID(ctx context.Context, h db.Handler, repoID int64) ([]models.Webhook, error) {
 	query := h.Rebind(`SELECT ` + webhookColumns + ` FROM webhooks WHERE repo_id = ? ORDER BY id;`)

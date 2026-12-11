@@ -119,12 +119,13 @@ func (d *Backend) ListWebhooks(ctx context.Context, repo proto.Repository) ([]we
 			return err
 		}
 
-		for _, h := range webhooks {
-			events, err := d.store.GetWebhookEventsByWebhookID(ctx, tx, h.ID)
-			if err != nil {
-				return err
-			}
-			webhookEvents[h.ID] = events
+		// One query for every webhook's events, not one per webhook.
+		events, err := d.store.GetWebhookEventsByRepoID(ctx, tx, repo.ID())
+		if err != nil {
+			return err
+		}
+		for _, e := range events {
+			webhookEvents[e.WebhookID] = append(webhookEvents[e.WebhookID], e)
 		}
 
 		return nil
