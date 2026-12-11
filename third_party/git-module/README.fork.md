@@ -9,6 +9,12 @@ the root go.mod. It differs from upstream in SHA-256 repository support:
   Both wrap `ErrIDLength` for any other length, so callers match it with
   `errors.Is` rather than the message text.
 - `EmptyIDSHA256` is the 64-zero ID.
+- `MustID` and `MustIDFromString` panic on a value that is not a valid ID
+  instead of zero-padding it into a SHA-1 ID, so a truncated SHA-256 cannot
+  pass as a plausible one. The fork's own `LsTree`, `CatFileCommit`,
+  `CatFileBlob`, `BlobByIndex` and batch commit reads use the validating
+  constructors and return the error. Use `Must*` only with a known-good
+  literal.
 - Tree and blame parsing read an ID of either length.
 - `InitOptions.ObjectFormat` passes `--object-format` to git init.
 - Diff parsing reads file modes as 31-bit octal values, which every git

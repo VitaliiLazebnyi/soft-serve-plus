@@ -77,17 +77,15 @@ func (s *SHA1) String() string {
 	return s.str
 }
 
-// MustID always returns a new ID from a 20- or 32-byte slice with no
-// validation of input. A slice of any other length gives a SHA-1 ID made of
-// its first 20 bytes, zero-padded.
+// MustID returns a new ID from a 20- or 32-byte slice. It panics for any
+// other length, so use it only with a value known to be valid, never with
+// git's output or user input; use NewID there.
 func MustID(b []byte) *SHA1 {
-	var id SHA1
-	id.n = sizeSHA1
-	if len(b) == sizeSHA256 {
-		id.n = sizeSHA256
+	id, err := NewID(b)
+	if err != nil {
+		panic(err)
 	}
-	copy(id.bytes[:id.n], b)
-	return &id
+	return id
 }
 
 // NewID returns a new ID from a 20-byte (SHA-1) or 32-byte (SHA-256) slice.
@@ -95,14 +93,21 @@ func NewID(b []byte) (*SHA1, error) {
 	if len(b) != sizeSHA1 && len(b) != sizeSHA256 {
 		return nil, fmt.Errorf("%w: want 20 or 32 bytes, have %d", ErrIDLength, len(b))
 	}
-	return MustID(b), nil
+	var id SHA1
+	id.n = len(b)
+	copy(id.bytes[:], b)
+	return &id, nil
 }
 
-// MustIDFromString always returns a new ID from a hex string with no
-// validation of input.
+// MustIDFromString returns a new ID from a hex string of length 40 or 64. It
+// panics for any other input, so use it only with a value known to be valid,
+// never with git's output or user input; use NewIDFromString there.
 func MustIDFromString(s string) *SHA1 {
-	b, _ := hex.DecodeString(s)
-	return MustID(b)
+	id, err := NewIDFromString(s)
+	if err != nil {
+		panic(err)
+	}
+	return id
 }
 
 // NewIDFromString returns a new ID from a hex string of length 40 (SHA-1) or

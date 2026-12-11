@@ -134,7 +134,11 @@ func (r *Repository) readCatFileBatch(rd *bufio.Reader, ids []string, missing []
 			continue
 		}
 		c.repo = r
-		c.ID = MustIDFromString(fields[0])
+		c.ID, err = NewIDFromString(fields[0])
+		if err != nil {
+			errs[i] = err
+			continue
+		}
 		r.cachedCommits.Set(fields[0], c)
 		commits[i] = c
 	}

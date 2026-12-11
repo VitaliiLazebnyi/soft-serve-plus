@@ -40,11 +40,16 @@ func (r *Repository) CatFileBlob(rev string, opts ...CatFileBlobOptions) (*Blob,
 		return nil, ErrNotBlob
 	}
 
+	id, err := NewIDFromString(rev)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Blob{
 		TreeEntry: &TreeEntry{
 			mode: EntryBlob,
 			typ:  ObjectBlob,
-			id:   MustIDFromString(rev),
+			id:   id,
 			parent: &Tree{
 				repo: r,
 			},

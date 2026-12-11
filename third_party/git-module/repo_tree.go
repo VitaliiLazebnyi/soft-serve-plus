@@ -128,8 +128,12 @@ func (r *Repository) LsTree(treeID string, opts ...LsTreeOptions) (*Tree, error)
 	if err != nil {
 		return nil, err
 	}
+	id, err := NewIDFromString(treeID)
+	if err != nil {
+		return nil, err
+	}
 	t := &Tree{
-		id:   MustIDFromString(treeID),
+		id:   id,
 		repo: r,
 	}
 
