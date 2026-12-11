@@ -2454,3 +2454,41 @@ func TestLimitedReader(t *testing.T) {
 		t.Fatalf("at the limit: read %d bytes, error %v; want 10, nil", len(b), err)
 	}
 }
+
+// The client gets git's first output while git is still running, through
+// the same wrappers the server puts around the response.
+func TestFlushWriterSendsOutputBeforeHandlerReturns(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lw := &logWriter{code: http.StatusOK, ResponseWriter: w}
+		fw := newFlushWriter(lw)
+		_, _ = fw.Write([]byte("0008NAK\n"))
+		<-release
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint: errcheck
+	buf := make([]byte, 8)
+	if _, err := io.ReadFull(resp.Body, buf); err != nil {
+		t.Fatalf("reading early output: %v", err)
+	}
+	if string(buf) != "0008NAK\n" {
+		t.Fatalf("got %q", buf)
+	}
+	close(release)
+}
