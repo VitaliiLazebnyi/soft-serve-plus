@@ -908,3 +908,37 @@ func TestUIRecheckKeepsReadableRepo(t *testing.T) {
 		t.Fatalf("the UI shows %q in state %v; want a, no error", got, ui.state)
 	}
 }
+
+type sizeCountingPage struct{ resizeCountingPage }
+
+var sizeCalls int
+
+func (p *sizeCountingPage) SetSize(int, int) { sizeCalls++ }
+
+// Messages that only redraw must not size every page again, while a
+// message that can change the layout still does.
+func TestUISizesPagesOnlyOnLayoutChange(t *testing.T) {
+	c := uitest.NewCommon(t, t.Context(), nil, nil)
+	ui := New(c, 80, 40, "")
+	ui.pages = []common.Component{&sizeCountingPage{}, &sizeCountingPage{}}
+	ui.state = readyState
+	ui.activePage = selectionPage
+	ui.footer = footer.New(c, ui)
+
+	for _, msg := range []tea.Msg{
+		spinner.TickMsg{},
+		tea.MouseMotionMsg{},
+		tea.MouseWheelMsg{},
+	} {
+		sizeCalls = 0
+		ui.Update(msg)
+		if sizeCalls != 0 {
+			t.Errorf("%T sized the pages %d times, want 0", msg, sizeCalls)
+		}
+	}
+	sizeCalls = 0
+	ui.Update(downKey)
+	if sizeCalls == 0 {
+		t.Error("a key press did not size the pages")
+	}
+}
