@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -263,11 +264,15 @@ func (d *Backend) forEachPushEvent(ctx context.Context, repo proto.Repository, u
 			return i
 		}
 		var ev webhook.Event
-		switch {
-		case git.IsZeroHash(ref.OldSha):
-			ev = webhook.EventBranchTagCreate
-		case git.IsZeroHash(ref.NewSha):
-			ev = webhook.EventBranchTagDelete
+		// Only branches and tags make branch/tag events; other refs, such
+		// as refs/notes/*, only make push events.
+		if isBranchOrTagRef(ref.RefName) {
+			switch {
+			case git.IsZeroHash(ref.OldSha):
+				ev = webhook.EventBranchTagCreate
+			case git.IsZeroHash(ref.NewSha):
+				ev = webhook.EventBranchTagDelete
+			}
 		}
 		if whs := subs[ev]; ev != 0 && len(whs) > 0 {
 			if payload, err := d.buildPushEvent(ctx, ev, repo, user, ref); err != nil {
@@ -299,4 +304,9 @@ func (d *Backend) buildPushEvent(ctx context.Context, ev webhook.Event, repo pro
 		return d.webhooks.NewBranchTagEvent(ctx, user, repo, ref.RefName, ref.OldSha, ref.NewSha)
 	}
 	return nil, fmt.Errorf("not a push event: %v", ev)
+}
+
+// isBranchOrTagRef reports whether name is a branch or a tag.
+func isBranchOrTagRef(name string) bool {
+	return strings.HasPrefix(name, "refs/heads/") || strings.HasPrefix(name, "refs/tags/")
 }
