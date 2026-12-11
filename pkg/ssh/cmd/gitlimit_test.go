@@ -228,3 +228,44 @@ func TestUploadPackIdleEnds(t *testing.T) {
 		t.Fatalf("after the idle one ended: err = %v, want a place", err)
 	}
 }
+
+// ssh.max_git_processes covers the git transfer services only. The short
+// commands that run git to read a repository, and git-lfs-transfer, which
+// does not run git, take no place: a full limiter neither refuses nor
+// starves them, and they do not use up a place a clone could take.
+func TestGitLimiterCoversTransferServicesOnly(t *testing.T) {
+	ctx, _ := viewRepo(t)
+	cmds := cmdsOf(ctx)
+	cmds.gitProcs = newGitLimiter(1, 1)
+	release, err := cmds.gitProcs.acquire(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	// The limiter is full: a transfer service is refused.
+	if err := runGit(ctx, (*Commands).GitUploadPackCommand, "view"); !errors.Is(err, errTooManyGitProcesses) {
+		t.Fatalf("upload-pack: err = %v, want %v", err, errTooManyGitProcesses)
+	}
+	// The commands that read the repository are not.
+	for _, args := range [][]string{
+		{"info", "view"},
+		{"tree", "view"},
+		{"blob", "view", "README.md"},
+		{"commit", "list", "view"},
+		{"branch", "list", "view"},
+		{"tag", "list", "view"},
+	} {
+		if _, _, err := runRepoOutput(t, ctx, args...); errors.Is(err, errTooManyGitProcesses) {
+			t.Errorf("repo %v: refused by the git process limit: %v", args, err)
+		}
+	}
+	if err := runGit(ctx, (*Commands).GitLFSTransferCommand, "view", "download"); errors.Is(err, errTooManyGitProcesses) {
+		t.Errorf("git-lfs-transfer: refused by the git process limit: %v", err)
+	}
+	// None of them is holding a place.
+	release()
+	if _, err := cmds.gitProcs.acquire(ctx, false); err != nil {
+		t.Fatalf("a place is still taken after the commands ran: %v", err)
+	}
+}
