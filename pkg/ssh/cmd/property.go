@@ -91,6 +91,12 @@ var repoProperties = []repoProperty{
 	},
 }
 
+// name is the property's name, the first word of its usage, for the log.
+func (p repoProperty) name() string {
+	name, _, _ := strings.Cut(p.use, " ")
+	return name
+}
+
 // propertyCommand returns the command that prints or changes p.
 func (cmds *Commands) propertyCommand(p repoProperty) *cobra.Command {
 	args := cobra.RangeArgs(1, 2)
@@ -113,7 +119,7 @@ func (cmds *Commands) propertyCommand(p repoProperty) *cobra.Command {
 			ctx := cmd.Context()
 			be := cmds.be
 			if p.setText != nil {
-				return p.setText(ctx, be, repo, strings.Join(args[1:], " "))
+				return cmds.clientError(ctx, "set "+p.name(), p.setText(ctx, be, repo, strings.Join(args[1:], " ")))
 			}
 			// Anything but a boolean is refused rather than read as false,
 			// which a typo such as "yes" would otherwise mean.
@@ -121,7 +127,7 @@ func (cmds *Commands) propertyCommand(p repoProperty) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return p.setBool(ctx, be, repo, v)
+			return cmds.clientError(ctx, "set "+p.name(), p.setBool(ctx, be, repo, v))
 		}),
 	}
 }

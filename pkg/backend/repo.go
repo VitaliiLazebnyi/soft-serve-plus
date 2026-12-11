@@ -1373,10 +1373,27 @@ var refusals = []error{
 	proto.ErrTooManyImports,
 	proto.ErrLookupFailed,
 	errLFSEndpointUnsupported,
+	errMirrorNoRemote,
+	errMirrorManyRemotes,
+	errRepoChangedDuringMirror,
 	errRepoUpdate,
 	git.ErrNotAGitRepository,
 	context.Canceled,
 	context.DeadlineExceeded,
+}
+
+// IsRefusal reports whether err is one the client may be told as it is: a
+// refusal of a repository command (see refusals), as opposed to a database
+// or filesystem failure, whose wording a command must replace. Commands
+// that change a repository without going through CreateRepository,
+// ImportRepository or RenameRepository use it to make the same cut.
+func IsRefusal(err error) bool {
+	for _, r := range refusals {
+		if errors.Is(err, r) {
+			return true
+		}
+	}
+	return false
 }
 
 // clientError returns err, from a create, import or rename (op) of the
@@ -1390,10 +1407,8 @@ func (d *Backend) clientError(ctx context.Context, op, name string, err error) e
 	if err == nil {
 		return nil
 	}
-	for _, r := range refusals {
-		if errors.Is(err, r) {
-			return err
-		}
+	if IsRefusal(err) {
+		return err
 	}
 	msg := "failed to " + op + " repository"
 	if ctx.Err() != nil {
@@ -1486,6 +1501,13 @@ const mirrorCheckTimeout = 10 * time.Second
 // re-owned or re-pointed while SetMirror was validating its remotes.
 var errRepoChangedDuringMirror = errors.New("repository changed while switching mirroring; try again")
 
+// errMirrorNoRemote and errMirrorManyRemotes refuse switching mirroring on
+// for a repository whose git config does not name exactly one remote.
+var (
+	errMirrorNoRemote    = errors.New("cannot enable mirror mode: repository has no remote URL configured")
+	errMirrorManyRemotes = errors.New("cannot enable mirror mode: repository has more than one remote")
+)
+
 // SetMirror sets the mirror flag of a repository.
 // Note: enabling mirror mode requires the repository to have been imported
 // with a remote URL. Use ImportRepository to create a new mirror.
@@ -1524,12 +1546,12 @@ func (d *Backend) setMirror(ctx context.Context, name string, id int64, mirror b
 	urls := rcfg.urls()
 	lfsURL := rcfg.lfsURL
 	if mirror && len(urls) == 0 {
-		return errors.New("cannot enable mirror mode: repository has no remote URL configured")
+		return errMirrorNoRemote
 	}
 	if mirror && len(rcfg.remotes) > 1 {
 		// The mirror job fetches every ref of the remote with --prune, so
 		// a second remote would delete and overwrite the first one's refs.
-		return errors.New("cannot enable mirror mode: repository has more than one remote")
+		return errMirrorManyRemotes
 	}
 	if mirror {
 		cctx, cancel := context.WithTimeout(ctx, mirrorCheckTimeout)
