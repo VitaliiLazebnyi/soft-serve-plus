@@ -24,6 +24,8 @@ the root go.mod. It differs from upstream in SHA-256 repository support:
   carry none, so a zero `CommandOptions` no longer clears an earlier one.
 - `CatFileCommit` passes the caller's context and environment to its
   `rev-parse`, not only the timeout.
+- `CatFileCommit` resolves the revision with `^{commit}`, so for an annotated
+  tag the returned commit has the commit's ID, not the tag object's.
 
 Upstream's tests are left out but for sha1_test.go: they need upstream's
 test repository and network access. Doc comments use a placeholder,
