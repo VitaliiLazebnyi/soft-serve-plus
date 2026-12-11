@@ -576,7 +576,9 @@ webhook:
 # after decompression. A larger push is refused. It also caps the size of a
 # repository that "repo import" clones and that a pull mirror fetches into:
 # git is stopped once the repository is larger on disk. 0 means no limit. A
-# value over 1 PiB is refused at startup. The default is 5 GiB.
+# value over 1 PiB is refused at startup. The default is 5 GiB. A gzip-
+# compressed fetch request is not a push: it is limited to a fixed 64 MiB
+# after decompression, and a larger one fails the fetch.
 max_push_size: 5368709120
 
 # Check every object of a push (git's receive.fsckObjects) and refuse a push
