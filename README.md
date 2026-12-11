@@ -302,8 +302,9 @@ ssh:
   # limit.
   # Only those services count. The short commands that read a repository
   # (repo info, tree, blob, commit, branch and tag) and git LFS over SSH do
-  # not: they are never refused by these limits, and are bounded by
-  # max_sessions and the connection limits instead.
+  # not: they are never refused by these limits, and are bounded by the
+  # connection limits and the fixed limit of 10 sessions per connection
+  # instead.
   # A quarter of each limit is kept for accounts and server admins: sessions
   # that need no registered key, such as a clone of a public repository, may
   # fill the rest and no more. Sessions from loopback only count towards the
