@@ -389,6 +389,45 @@ func TestParseEmptyFile(t *testing.T) {
 	}
 }
 
+// A setting after a second document would be ignored, so the file is refused.
+// An empty trailing document is harmless and still loads.
+func TestParseMultipleDocuments(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		content string
+		wantErr bool
+	}{
+		"setting after separator":   {"name: x\n---\nadmin_only_create: true\n", true},
+		"second document is a map":  {"name: x\n---\nname: y\n", true},
+		"malformed second document": {"name: x\n---\nname: [\n", true},
+		"trailing separator":        {"name: x\n---\n", false},
+		"separator and comment":     {"name: x\n---\n# note\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := DefaultConfig()
+			cfg.DataPath = t.TempDir()
+			err := parseFile(cfg, path)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("parseFile() error = nil, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Name != "x" {
+				t.Fatalf("cfg.Name = %v, want x", cfg.Name)
+			}
+		})
+	}
+}
+
 func TestParseMultipleHeaders(t *testing.T) {
 	if err := os.Setenv("SOFT_SERVE_HTTP_CORS_ALLOWED_HEADERS", "Accept,Accept-Language,User-Agent"); err != nil {
 		t.Fatal(err)

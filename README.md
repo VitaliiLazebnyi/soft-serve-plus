@@ -208,6 +208,10 @@ Once you start the server for the first time, the settings will be in
 `config.yaml` under your data directory. The default `config.yaml` is
 self-explanatory and will look like this:
 
+A `config.yaml` must hold a single YAML document. The server reads only the
+first one, so a setting after a `---` separator would be ignored; such a file
+is refused at startup with an error. A bare trailing `---` is allowed.
+
 ```yaml
 # Soft Serve Plus Server configurations
 
