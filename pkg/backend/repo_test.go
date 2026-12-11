@@ -4819,3 +4819,110 @@ func TestCreateRepositoryObjectFormat(t *testing.T) {
 		t.Fatalf("Repository(bad) = %v, want ErrRepoNotFound", err)
 	}
 }
+
+// lostCommit replaces the error of a transaction that succeeded with one a
+// COMMIT whose answer was lost would give.
+func lostCommit(err error) error {
+	if err == nil {
+		return errors.New("driver: bad connection")
+	}
+	return err
+}
+
+// A create whose COMMIT answer is lost has committed, so its directory stays
+// with the row and the create succeeds.
+func TestCreateRepositoryCommitOutcomeLostKeepsDirectoryWithRow(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+	be.registerTxDone = lostCommit
+
+	if _, err := be.CreateRepository(ctx, "new", defaultAdmin(t, be), proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := be.Repository(ctx, "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// When the row is not there after the error, the create rolled back, and
+// its directory is removed.
+func TestCreateRepositoryCommitFailedRemovesDirectory(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+	be.registerTxDone = func(error) error {
+		// The row the transaction inserted is gone, as after a rollback.
+		if _, err := be.db.ExecContext(ctx, `DELETE FROM repos WHERE name = 'new'`); err != nil {
+			t.Error(err)
+		}
+		return errors.New("driver: bad connection")
+	}
+
+	if _, err := be.CreateRepository(ctx, "new", defaultAdmin(t, be), proto.RepositoryOptions{}); err == nil {
+		t.Fatal("create succeeded without a row")
+	}
+	if _, err := os.Lstat(be.repoPath("new")); !os.IsNotExist(err) {
+		t.Fatalf("directory left without a row: %v", err)
+	}
+}
+
+// When the outcome of a create cannot be read, the directory stays, as it
+// may have a row.
+func TestCreateRepositoryCommitOutcomeUnknownLeavesDirectory(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+	be.store = failingByIDStore{Store: be.store}
+	be.registerTxDone = lostCommit
+
+	if _, err := be.CreateRepository(ctx, "new", defaultAdmin(t, be), proto.RepositoryOptions{}); err == nil {
+		t.Fatal("create reported success with an unknown outcome")
+	}
+	if _, err := os.Stat(filepath.Join(be.repoPath("new"), "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A delete whose COMMIT answer is lost has committed: the row is gone, so
+// the directory goes too and the delete succeeds.
+func TestDeleteRepositoryCommitOutcomeLostRemovesDirectory(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+	if _, err := be.CreateRepository(ctx, "old", defaultAdmin(t, be), proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	be.deleteTxDone = lostCommit
+
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(be.repoPath("old")); !os.IsNotExist(err) {
+		t.Fatalf("directory left without a row: %v", err)
+	}
+}
+
+// When the outcome of a delete cannot be read, the files stay: they are
+// reported at start-up if the row is gone.
+func TestDeleteRepositoryCommitOutcomeUnknownKeepsDirectory(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+	if _, err := be.CreateRepository(ctx, "old", defaultAdmin(t, be), proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	be.store = failingByIDStore{Store: be.store}
+	be.deleteTxDone = lostCommit
+
+	if err := be.DeleteRepository(ctx, proto.UserFromContext(ctx), "old"); err == nil {
+		t.Fatal("delete reported success with an unknown outcome")
+	}
+	if _, err := os.Stat(filepath.Join(be.repoPath("old"), "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+}

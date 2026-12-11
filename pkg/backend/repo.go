@@ -430,7 +430,10 @@ func (d *Backend) registerRepository(ctx context.Context, name string, user prot
 	anonymous := userID == 0
 
 	var m models.Repo
-	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+	// built is set once everything in the transaction has succeeded, so an
+	// error after that comes from the COMMIT.
+	var built bool
+	err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		if anonymous {
 			// Anonymous callers (e.g. an anon-access/allow-keyless
 			// override) have no user of their own, but repos.user_id is
@@ -481,8 +484,32 @@ func (d *Backend) registerRepository(ctx context.Context, name string, user prot
 			}
 		}
 
-		return hooks.Generate(ctx, d.cfg, name)
-	}); err != nil {
+		if err := hooks.Generate(ctx, d.cfg, name); err != nil {
+			return err
+		}
+		built = true
+		return nil
+	})
+	if d.registerTxDone != nil {
+		err = d.registerTxDone(err)
+	}
+	if err != nil && built {
+		// A COMMIT whose answer was lost, as when the connection drops
+		// during it, can have committed. The row decides whether the
+		// directory belongs to it.
+		switch _, cerr := d.repoRowName(context.WithoutCancel(ctx), m.ID); {
+		case cerr == nil:
+			d.logger.Warn("repository creation committed although its transaction reported an error", "repo", name, "err", err)
+			err = nil
+		case errors.Is(cerr, db.ErrRecordNotFound):
+			// Rolled back: fall through to remove the directory.
+		default:
+			d.logger.Error("repository creation failed and its outcome is unknown; leaving the directory, it is reported at start-up if it has no row",
+				"repo", name, "path", rp, "err", err, "lookup_err", cerr)
+			return nil, err
+		}
+	}
+	if err != nil {
 		// The callers log the failure: CreateRepository through
 		// clientError, an import where it registers.
 		d.removeRepoDir(rp) //nolint:errcheck
@@ -976,6 +1003,23 @@ func (d *Backend) deleteRepoRow(ctx context.Context, name string, id int64, keep
 		repoID = m.ID
 		return nil
 	})
+	if d.deleteTxDone != nil {
+		err = d.deleteTxDone(err)
+	}
+	if err != nil && repoID != 0 {
+		// A COMMIT whose answer was lost, as when the connection drops
+		// during it, can have committed. The row decides: with it gone the
+		// repository is deleted and its files go too, rather than staying
+		// without a row and blocking the name.
+		switch _, cerr := d.repoRowName(context.WithoutCancel(ctx), repoID); {
+		case errors.Is(cerr, db.ErrRecordNotFound):
+			d.logger.Warn("repository deletion committed although its transaction reported an error", "repo", name, "err", err)
+			return repoID, nil
+		case cerr != nil:
+			d.logger.Error("repository deletion failed and its outcome is unknown; leaving its files, they are reported at start-up if the row is gone",
+				"repo", name, "err", err, "lookup_err", cerr)
+		}
+	}
 	return repoID, err
 }
 
@@ -1111,7 +1155,7 @@ func (d *Backend) renameRepository(ctx context.Context, actor proto.User, oldNam
 		// A COMMIT whose answer was lost, as when the connection drops
 		// during it, can have committed. The row decides where the
 		// directory belongs.
-		switch name, cerr := d.renamedRowName(ctx, renamed.ID); {
+		switch name, cerr := d.repoRowName(ctx, renamed.ID); {
 		case cerr != nil:
 			d.logger.Error("rename failed and its outcome is unknown; leaving the repository directory where it is, it is reported at start-up if it has no row",
 				"repo", oldName, "path", np, "err", err, "lookup_err", cerr)
@@ -1167,13 +1211,13 @@ func (d *Backend) renameRepository(ctx context.Context, actor proto.User, oldNam
 	return nil
 }
 
-// renamedRowCheckTimeout bounds how long renamedRowName takes: on Postgres
+// renamedRowCheckTimeout bounds how long repoRowName takes: on Postgres
 // the wait for the row's lock and the locked read, on SQLite the plain read.
 const renamedRowCheckTimeout = time.Minute
 
-// renamedRowName returns the name in the row of the repository id, after a
-// rename whose transaction reported an error, to tell whether it committed
-// after all. The row is read locked, in a transaction of its own: on
+// repoRowName returns the name in the row of the repository id, after a
+// rename, create or delete whose transaction reported an error, to tell
+// whether it committed after all (db.ErrRecordNotFound: there is no row). The row is read locked, in a transaction of its own: on
 // Postgres a COMMIT still in flight on the lost connection, waiting on
 // synchronous replication say, holds the row's lock and is invisible to a
 // plain read until it ends; the locked read waits for it, so it sees the
@@ -1184,7 +1228,7 @@ const renamedRowCheckTimeout = time.Minute
 // write transaction would only take the database's write lock, and another
 // writer holding it past busy_timeout would turn a move back into leaving
 // the directory.
-func (d *Backend) renamedRowName(ctx context.Context, id int64) (string, error) {
+func (d *Backend) repoRowName(ctx context.Context, id int64) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, renamedRowCheckTimeout)
 	defer cancel()
 	if d.db.DriverName() != "postgres" {
