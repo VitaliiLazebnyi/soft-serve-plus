@@ -100,6 +100,14 @@ const (
 	// re-read.
 	defaultRereadRetryDelay = 200 * time.Millisecond
 
+	// defaultRetryWindow is how long after its first attempt a delivery may
+	// still be retried. A failed attempt is retried only if the wait for the
+	// retry still ends inside it, so an attempt that already held the sender
+	// for the receiver's timeout is not followed by more: a receiver that
+	// stalls costs the sender one timeout, as before, and only a quick
+	// failure (refused connection, reset, 5xx) is retried.
+	defaultRetryWindow = 10 * time.Second
+
 	// defaultMaxDeliveries is how many deliveries are kept per webhook.
 	// Every recorded delivery deletes the older ones, so events, including
 	// ones recorded without sending when the queue is full, cannot grow the
@@ -143,7 +151,12 @@ type Sender struct {
 	recordTimeout    time.Duration
 	rereadTimeout    time.Duration
 	rereadRetryDelay time.Duration
-	maxDeliveries    int
+	// retryDelays are the waits before each automatic retry of a failed
+	// delivery, so a delivery is attempted at most len(retryDelays)+1 times,
+	// within retryWindow of the first attempt.
+	retryDelays   []time.Duration
+	retryWindow   time.Duration
+	maxDeliveries int
 	// now returns the current time, which signs requests.
 	now func() time.Time
 }
@@ -164,6 +177,8 @@ func NewSender(cfg *config.Config, dbx *db.DB, st Store, logger *log.Logger) *Se
 		recordTimeout:    defaultRecordTimeout,
 		rereadTimeout:    defaultRereadTimeout,
 		rereadRetryDelay: defaultRereadRetryDelay,
+		retryDelays:      []time.Duration{time.Second, 2 * time.Second},
+		retryWindow:      defaultRetryWindow,
 		maxDeliveries:    testMaxDeliveries(defaultMaxDeliveries),
 		now:              time.Now,
 	}
@@ -180,6 +195,12 @@ func NewSender(cfg *config.Config, dbx *db.DB, st Store, logger *log.Logger) *Se
 	}
 	s.client = testClient(s.client)
 	return s
+}
+
+// SetRetryDelays sets the waits before each automatic retry of a failed
+// delivery; none turns the retries off. Call it before the Sender is used.
+func (s *Sender) SetRetryDelays(delays ...time.Duration) {
+	s.retryDelays = delays
 }
 
 // do sends a webhook request, a POST.
@@ -232,7 +253,7 @@ func redactURL(rawURL string) string {
 // that it is the same event. The timestamp and signatures are computed
 // afresh.
 func (s *Sender) Redeliver(ctx context.Context, w models.Webhook, event Event, ct ContentType, body []byte, guid uuid.UUID) error {
-	return s.send(ctx, w, event, ct, body, guid, true)
+	return s.send(ctx, w, event, ct, body, guid, true, false)
 }
 
 // sendPayload encodes payload in w's content type and sends it, recording
@@ -243,7 +264,7 @@ func (s *Sender) sendPayload(ctx context.Context, w models.Webhook, event Event,
 	if err != nil {
 		return err
 	}
-	return s.send(ctx, w, event, ct, body, uuid.Nil, record)
+	return s.send(ctx, w, event, ct, body, uuid.Nil, record, record)
 }
 
 // errRereadFailed is the reason stored on a delivery that was not sent because
@@ -348,19 +369,66 @@ func sign(secret, content string) string {
 // sendTimeout. When record is false the attempt is not written to the
 // deliveries table, and a transport error or a non-2xx response is returned
 // so the caller can log it.
-func (s *Sender) send(ctx context.Context, w models.Webhook, event Event, ct ContentType, body []byte, guid uuid.UUID, record bool) error {
-	req, err := s.newRequest(w.Secret, ct, event, body, guid)
+//
+// When retry is set (it needs record), an attempt that fails with a transport
+// error or a 5xx status is sent again after the next of retryDelays, as long
+// as that stays within retryWindow of the first attempt. Every attempt is
+// recorded as its own delivery, and all carry the GUID of the first, so a
+// receiver can tell that they are one event. A 4xx is not retried: the
+// receiver understood and refused the request. A retry holds the sender, so
+// the limit is small and a send that took long is not retried (see
+// defaultRetryWindow).
+func (s *Sender) send(ctx context.Context, w models.Webhook, event Event, ct ContentType, body []byte, guid uuid.UUID, record, retry bool) error {
+	start := time.Now()
+	for attempt := 0; ; attempt++ {
+		req, reqErr, resStatus, resHeaders, resBody, err := s.attempt(ctx, w, event, ct, body, guid)
+		if err != nil {
+			return err
+		}
+
+		if !record {
+			if reqErr == nil && (resStatus < 200 || resStatus > 299) {
+				return fmt.Errorf("webhook %d: receiver responded with status %d", w.ID, resStatus)
+			}
+			if reqErr != nil {
+				// The URL in reqErr is redacted, so name the webhook: several
+				// hooks on one host would otherwise log the same line.
+				return fmt.Errorf("webhook %d: %w", w.ID, reqErr)
+			}
+			return nil
+		}
+
+		recErr := s.recordDelivery(ctx, w, event, req, reqErr, resStatus, resHeaders, resBody)
+		if !retry || recErr != nil || attempt >= len(s.retryDelays) || (reqErr == nil && resStatus < 500) {
+			return recErr
+		}
+		delay := s.retryDelays[attempt]
+		if ctx.Err() != nil || time.Since(start)+delay > s.retryWindow {
+			return recErr
+		}
+		if guid == uuid.Nil {
+			guid = req.id
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+	}
+}
+
+// attempt sends one request to w and returns it with what came back. err is
+// set only when the request could not be built; a transport error or a bad
+// status is in reqErr and resStatus.
+func (s *Sender) attempt(ctx context.Context, w models.Webhook, event Event, ct ContentType, body []byte, guid uuid.UUID) (req request, reqErr error, resStatus int, resHeaders, resBody string, err error) {
+	req, err = s.newRequest(w.Secret, ct, event, body, guid)
 	if err != nil {
-		return err
+		return request{}, nil, 0, "", "", err
 	}
 
 	sctx, cancel := context.WithTimeout(ctx, s.sendTimeout)
 	defer cancel()
 	res, reqErr := s.do(sctx, w.URL, req.headers, strings.NewReader(req.body))
-
-	resStatus := 0
-	resHeaders := ""
-	resBody := ""
 
 	if res != nil {
 		resStatus = res.StatusCode
@@ -377,20 +445,7 @@ func (s *Sender) send(ctx context.Context, w models.Webhook, event Event, ct Con
 			}
 		}
 	}
-
-	if !record {
-		if reqErr == nil && (resStatus < 200 || resStatus > 299) {
-			return fmt.Errorf("webhook %d: receiver responded with status %d", w.ID, resStatus)
-		}
-		if reqErr != nil {
-			// The URL in reqErr is redacted, so name the webhook: several
-			// hooks on one host would otherwise log the same line.
-			return fmt.Errorf("webhook %d: %w", w.ID, reqErr)
-		}
-		return nil
-	}
-
-	return s.recordDelivery(ctx, w, event, req, reqErr, resStatus, resHeaders, resBody)
+	return req, reqErr, resStatus, resHeaders, resBody, nil
 }
 
 // maxResponseBody is how much of a receiver's response body is read and

@@ -2409,6 +2409,7 @@ func TestWebhookEventSentWhenContextEndsAfterCommit(t *testing.T) {
 			st := &cancelAfterCommitStore{Store: e.be.store, cancel: cancel}
 			e.be.store = st
 			e.be.webhooks = webhook.NewSender(e.cfg, e.be.db, st, e.be.logger)
+			e.be.webhooks.SetRetryDelays()
 
 			if err := tc.change(ctx, e); err != nil {
 				t.Fatal(err)
@@ -2435,6 +2436,7 @@ func (e whEnv) setWebhookAllowedHosts(t *testing.T, entries ...string) {
 	}
 	// The server reads the list once, when the backend builds its sender.
 	e.be.webhooks = webhook.NewSender(e.cfg, e.be.db, e.be.store, e.be.logger)
+	e.be.webhooks.SetRetryDelays()
 }
 
 // With webhook.allowed_hosts covering a loopback receiver, a webhook to it can
@@ -3011,5 +3013,135 @@ func TestDeliveryQueueCapsRunningPerOwner(t *testing.T) {
 	defer q.mu.Unlock()
 	if got := len(q.owners); got != 0 {
 		t.Fatalf("len(q.owners) = %v, want %v", got, 0)
+	}
+}
+
+// deliveryErrors returns the request errors of the deliveries recorded for
+// the webhook, oldest first.
+func (e whEnv) deliveryErrors(t *testing.T, hookID int64) []string {
+	t.Helper()
+	list, err := e.be.ListWebhookDeliveries(e.ctx, e.repo, hookID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, l := range list {
+		d, err := e.be.WebhookDelivery(e.ctx, e.repo, hookID, l.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, d.RequestError.String)
+	}
+	return out
+}
+
+// An event that arrives once the queue is closed is not sent, and is recorded
+// as undelivered so it can be redelivered.
+func TestEventAfterShutdownIsRecordedAsUndelivered(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	if _, err := e.be.CreateUser(e.ctx, "bob", proto.UserOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	id := e.seedHook(t, webhook.EventCollaborator)
+
+	e.be.WaitForDeliveries(e.ctx)
+	if err := e.be.AddCollaborator(e.ctx, proto.UserFromContext(e.ctx), "repo", "bob", access.ReadWriteAccess); err != nil {
+		t.Fatal(err)
+	}
+	e.drainRecordings(t)
+
+	if got, want := e.deliveryErrors(t, id), []string{errShuttingDown.Error()}; !slices.Equal(got, want) {
+		t.Fatalf("request errors = %q, want %q", got, want)
+	}
+}
+
+// Deliveries still queued when the shutdown wait runs out are recorded as
+// undelivered, and the shutdown does not wait for the blocked one.
+func TestWaitForDeliveriesRecordsQueuedOnTimeout(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	id := e.seedHook(t, webhook.EventRepository)
+	whs, err := e.be.store.GetWebhooksByRepoID(e.ctx, e.be.db, e.repo.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockDeliveries(t, e, 10)
+	for range 2 {
+		ev, err := e.be.webhooks.NewRepositoryEvent(e.ctx, e.admin, e.repo, webhook.RepositoryEventActionRename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.be.deliverAfterChange(e.ctx, whs, ev, true)
+	}
+
+	ctx, cancel := context.WithDeadline(e.ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	e.be.WaitForDeliveries(ctx)
+
+	want := []string{errShuttingDown.Error(), errShuttingDown.Error()}
+	if got := e.deliveryErrors(t, id); !slices.Equal(got, want) {
+		t.Fatalf("request errors = %q, want %q", got, want)
+	}
+}
+
+// A wait that is cancelled, as by a second signal, records nothing: the
+// operator asked to stop at once.
+func TestWaitForDeliveriesCancelledRecordsNothing(t *testing.T) {
+	t.Parallel()
+	e := newWebhookEnv(t)
+	id := e.seedHook(t, webhook.EventRepository)
+	whs, err := e.be.store.GetWebhooksByRepoID(e.ctx, e.be.db, e.repo.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockDeliveries(t, e, 10)
+	ev, err := e.be.webhooks.NewRepositoryEvent(e.ctx, e.admin, e.repo, webhook.RepositoryEventActionRename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.be.deliverAfterChange(e.ctx, whs, ev, true)
+
+	ctx, cancel := context.WithCancel(e.ctx)
+	cancel()
+	e.be.WaitForDeliveries(ctx)
+	e.drainRecordings(t)
+
+	if got := e.deliveryErrors(t, id); len(got) != 0 {
+		t.Fatalf("request errors = %q, want none", got)
+	}
+}
+
+// drain takes the queued jobs and leaves the running one, and the queue is
+// idle once that finishes.
+func TestDeliveryQueueDrainTakesQueuedJobs(t *testing.T) {
+	t.Parallel()
+	q := newDeliveryQueue(1, 10, log.New(io.Discard))
+	started, release := make(chan struct{}), make(chan struct{})
+	if got := q.enqueue(0, 1, blocker(started, release)); got != enqueued {
+		t.Fatalf("enqueue = %v, want %v", got, enqueued)
+	}
+	<-started
+	for _, repo := range []int64{1, 2, 3} {
+		if got := q.enqueue(0, repo, func() {}); got != enqueued {
+			t.Fatalf("enqueue = %v, want %v", got, enqueued)
+		}
+	}
+
+	if got := len(q.drain()); got != 3 {
+		t.Fatalf("len(q.drain()) = %v, want %v", got, 3)
+	}
+	if n, _ := q.pending(); n != 1 {
+		t.Fatalf("pending = %v, want %v", n, 1)
+	}
+	close(release)
+	_, idle := q.pending()
+	select {
+	case <-idle:
+	case <-time.After(time.Minute):
+		t.Fatal("the queue never went idle")
+	}
+	if got := q.enqueue(0, 4, func() {}); got != enqueued {
+		t.Fatalf("enqueue after drain = %v, want %v", got, enqueued)
 	}
 }

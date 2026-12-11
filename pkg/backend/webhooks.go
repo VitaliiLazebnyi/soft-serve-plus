@@ -468,6 +468,11 @@ func dedupeEvents(events []webhook.Event) []webhook.Event {
 // time for the re-read of its webhook before it and its record after it (see
 // recordTimeout in the webhook package). Only a few seconds are left beyond
 // that, so queued deliveries are sent only if the running ones finish sooner.
+// The automatic retries of a failed delivery (see the webhook package's
+// retryWindow) add a few seconds to a request that failed quickly, and are not
+// made after a slow one, so they fit in the same margin. Deliveries still
+// queued when the wait ends are recorded as undelivered (see
+// WaitForDeliveries).
 // A second signal stops the wait early.
 const ShutdownDeliveryTimeout = time.Minute
 
@@ -577,6 +582,16 @@ const (
 // delivery used up maxPushJobEvents or maxPushJobTime.
 var errPushJobBudget = errors.New("not sent: push webhook delivery used up its share of the sender")
 
+// errShuttingDown is recorded for an event that was not sent because the
+// server was shutting down: it arrived after the delivery queue was closed, or
+// was still queued when shutdown stopped waiting for it.
+var errShuttingDown = errors.New("not sent: server was shutting down")
+
+// shutdownRecordTimeout is how long shutdown, after it stops waiting for the
+// queued deliveries, waits for the recorder to write the undelivered rows of
+// those it abandoned. It bounds the time shutdown adds to its delivery wait.
+const shutdownRecordTimeout = 10 * time.Second
+
 // errRepoDeliveriesFull is recorded for an event that was dropped because its
 // repository already had maxRepoDeliveries events queued or running.
 var errRepoDeliveriesFull = errors.New("not sent: too many webhook deliveries pending for this repository")
@@ -595,6 +610,14 @@ func (d *Backend) deliverAfterChange(ctx context.Context, hooks []models.Webhook
 	}
 	bg := context.WithoutCancel(ctx)
 	send := func() {
+		if d.abandoned.Load() {
+			// Shutdown gave up on the queue: record the event rather than
+			// send it, so it can be redelivered.
+			if record {
+				d.recordDroppedEvent(bg, hooks, ev, errShuttingDown)
+			}
+			return
+		}
 		var err error
 		if record {
 			err = d.webhooks.Deliver(bg, hooks, ev)
@@ -614,6 +637,7 @@ func (d *Backend) deliverAfterChange(ctx context.Context, hooks []models.Webhook
 	switch d.deliveries.enqueue(owner, ev.RepositoryID(), send) {
 	case enqueueClosed:
 		d.logger.Warn("webhook event skipped: server is shutting down", "event", ev.Event(), "repo_id", ev.RepositoryID())
+		reason = errShuttingDown
 	case enqueueFull:
 		d.logger.Error("webhook event dropped: delivery queue is full", "event", ev.Event(), "repo_id", ev.RepositoryID(), "queued", maxQueuedDeliveries)
 		reason = errDeliveryQueueFull
@@ -623,12 +647,18 @@ func (d *Backend) deliverAfterChange(ctx context.Context, hooks []models.Webhook
 	}
 	if reason != nil && record {
 		d.recordDropped("webhook event", ev.RepositoryID(), func() {
-			ctx, cancel := context.WithTimeout(bg, maxRecordJobTime)
-			defer cancel()
-			if err := d.webhooks.RecordUndelivered(ctx, hooks, ev, reason); err != nil {
-				d.logger.Error("dropped webhook event not recorded", "event", ev.Event(), "repo_id", ev.RepositoryID(), "err", err)
-			}
+			d.recordDroppedEvent(bg, hooks, ev, reason)
 		})
+	}
+}
+
+// recordDroppedEvent records ev as undelivered to hooks for reason, in at most
+// maxRecordJobTime.
+func (d *Backend) recordDroppedEvent(bg context.Context, hooks []models.Webhook, ev webhook.EventPayload, reason error) {
+	ctx, cancel := context.WithTimeout(bg, maxRecordJobTime)
+	defer cancel()
+	if err := d.webhooks.RecordUndelivered(ctx, hooks, ev, reason); err != nil {
+		d.logger.Error("dropped webhook event not recorded", "event", ev.Event(), "repo_id", ev.RepositoryID(), "err", err)
 	}
 }
 
@@ -935,6 +965,32 @@ func (q *deliveryQueue) close() (int, <-chan struct{}) {
 	return q.pending()
 }
 
+// drain takes every queued delivery out of the queue and returns them, so a
+// caller that has stopped waiting for the queue can still do something with
+// them. The running ones are not touched. Each taken delivery counts as
+// finished.
+func (q *deliveryQueue) drain() []func() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var jobs []func()
+	for _, repoID := range q.backlog {
+		r := q.repos[repoID]
+		jobs = append(jobs, r.queued...)
+		q.count -= len(r.queued)
+		r.queued = nil
+		if r.running == 0 {
+			delete(q.repos, repoID)
+		}
+	}
+	q.backlog = nil
+	q.queued = 0
+	if q.count == 0 && q.idle != nil {
+		close(q.idle)
+		q.idle = nil
+	}
+	return jobs
+}
+
 // pending returns how many deliveries are queued or running and a channel that
 // is closed once none are.
 func (q *deliveryQueue) pending() (int, <-chan struct{}) {
@@ -961,6 +1017,12 @@ func (d *Backend) StopDeliveries() {
 // the queued and running ones to finish. It gives up when ctx is done and logs
 // a warning, since the remaining deliveries are then abandoned. Call it after
 // the servers have stopped accepting requests.
+//
+// When the wait ends because ctx's deadline passed, the deliveries still
+// queued are not just dropped: each is recorded as an undelivered webhook
+// delivery, so it can be redelivered, for up to shutdownRecordTimeout more.
+// A ctx that was cancelled, as by a second signal, ends the wait at once and
+// records nothing.
 func (d *Backend) WaitForDeliveries(ctx context.Context) {
 	pending, finished := d.deliveries.close()
 	recording, recorded := d.recorder.pending()
@@ -975,8 +1037,39 @@ func (d *Backend) WaitForDeliveries(ctx context.Context) {
 			left, _ := d.deliveries.pending()
 			recording, _ := d.recorder.pending()
 			d.logger.Warn("shutting down with webhook deliveries still running", "pending", left, "recording", recording, "err", ctx.Err())
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				d.recordAbandoned()
+			}
 			return
 		}
+	}
+}
+
+// recordAbandoned records the deliveries still queued when shutdown stopped
+// waiting for them. A job that starts from now on records instead of sending
+// (see abandoned), and the queued ones are handed to the recorder, which runs
+// them as it does the drops of a full queue. It waits for the recorder for at
+// most shutdownRecordTimeout.
+func (d *Backend) recordAbandoned() {
+	d.abandoned.Store(true)
+	jobs := d.deliveries.drain()
+	lost := 0
+	for _, job := range jobs {
+		if !d.recorder.submit(job) {
+			lost++
+		}
+	}
+	if len(jobs) == 0 {
+		return
+	}
+	if lost > 0 {
+		d.logger.Error("abandoned webhook deliveries dropped and not recorded: too many recordings pending", "count", lost, "pending", maxPendingRecordings)
+	}
+	_, recorded := d.recorder.pending()
+	select {
+	case <-recorded:
+	case <-time.After(shutdownRecordTimeout):
+		d.logger.Error("abandoned webhook deliveries not all recorded: out of time", "abandoned", len(jobs))
 	}
 }
 
