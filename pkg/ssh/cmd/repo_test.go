@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -168,6 +169,37 @@ func TestRepoDescriptionAndProjectNameSanitised(t *testing.T) {
 		assertNoControls(t, out)
 		if !strings.Contains(out, "desc") && !strings.Contains(out, "name") {
 			t.Errorf("%v: output %q lacks the value", args, out)
+		}
+	}
+}
+
+// A line break in a description or project name must not start a line of
+// its own in repo info, where a "Key: value" line reads as a real field.
+func TestRepoInfoKeepsFieldsOnOneLine(t *testing.T) {
+	t.Parallel()
+	ctx, be := newAuthTestContext(t)
+	ownerCtx := whRepo(t, ctx, be)
+	st, dbx := cmdsOf(ctx).store, cmdsOf(ctx).db
+	if err := st.SetRepoDescriptionByName(ctx, dbx, "hooks", "x\nOwner: forged\r\nPrivate: true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRepoProjectNameByName(ctx, dbx, "hooks", "name\nHidden: true"); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, err := runRepoOutput(t, ownerCtx, "info", "hooks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(stdout, "\n")
+	for _, want := range []string{"Description: x Owner: forged Private: true", "Project Name: name Hidden: true"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("repo info has no line %q in %q", want, stdout)
+		}
+	}
+	for _, line := range lines {
+		if line == "Owner: forged" || line == "Private: true" || line == "Hidden: true" {
+			t.Errorf("repo info forged a field line %q in %q", line, stdout)
 		}
 	}
 }
