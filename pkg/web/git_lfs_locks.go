@@ -374,13 +374,19 @@ func (s *server) serviceLfsLocksDelete(w http.ResponseWriter, r *http.Request, g
 	// lock ID belonging to another repository cannot be read through it.
 	lock, err := datastore.GetLFSLockByID(ctx, dbx, repo.ID(), lockID)
 	if err != nil {
+		// Only a missing lock is a 404. Any other failure, such as the
+		// database being down, must not tell git-lfs the lock does not
+		// exist, so it is a 500 as in the other lock handlers.
 		if errors.Is(err, db.ErrRecordNotFound) {
 			logger.Info("lock not found", "id", lockID)
-		} else {
-			logger.Error("error getting lock", "err", err)
+			renderJSON(w, gr.logger, http.StatusNotFound, lfs.ErrorResponse{
+				Message: "lock not found",
+			})
+			return
 		}
-		renderJSON(w, gr.logger, http.StatusNotFound, lfs.ErrorResponse{
-			Message: "lock not found",
+		logger.Error("error getting lock", "err", err)
+		renderJSON(w, gr.logger, http.StatusInternalServerError, lfs.ErrorResponse{
+			Message: "internal server error",
 		})
 		return
 	}
