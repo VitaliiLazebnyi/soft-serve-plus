@@ -2440,3 +2440,17 @@ func TestRouteAccessAnonymousWriter(t *testing.T) {
 		t.Fatalf("verify.Theirs[0].Owner.Name = %v, want %v", got, want)
 	}
 }
+
+// A push body past its limit fails the read, as an inflated gzip body past
+// max_push_size does, rather than ending as if the push were short.
+func TestLimitedReader(t *testing.T) {
+	t.Parallel()
+	r := &limitedReader{r: bytes.NewReader(make([]byte, 100)), n: 10}
+	if _, err := io.ReadAll(r); !errors.Is(err, errPushTooLarge) {
+		t.Fatalf("over the limit: error = %v, want %v", err, errPushTooLarge)
+	}
+	r = &limitedReader{r: bytes.NewReader(make([]byte, 10)), n: 10}
+	if b, err := io.ReadAll(r); err != nil || len(b) != 10 {
+		t.Fatalf("at the limit: read %d bytes, error %v; want 10, nil", len(b), err)
+	}
+}

@@ -799,6 +799,13 @@ func (s *server) serviceRPC(w http.ResponseWriter, r *http.Request, gr *gitReque
 		}
 		defer gz.Close() //nolint: errcheck
 		reader = gz
+		if service == gitserve.ReceivePackService && cfg.MaxPushSize > 0 {
+			// git bounds the pack it reads, but a few KiB of gzip can
+			// inflate to gigabytes, so bound the inflated body too. The
+			// slack covers the commands and pkt-line framing around the
+			// pack, which git does not count.
+			reader = &limitedReader{r: gz, n: cfg.MaxPushSize + pushBodySlack}
+		}
 	}
 
 	// git reads the request while it writes the response: receive-pack
@@ -821,6 +828,8 @@ func (s *server) serviceRPC(w http.ResponseWriter, r *http.Request, gr *gitReque
 	cmd := gitserve.ServiceCommand{
 		Dir:    dir,
 		Logger: logger,
+
+		MaxInputSize: cfg.MaxPushSize,
 	}
 
 	switch service {
@@ -1066,4 +1075,39 @@ func hdrNocache(w http.ResponseWriter) {
 	w.Header().Set("Expires", "Fri, 01 Jan 1980 00:00:00 GMT")
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Cache-Control", "no-cache, max-age=0, must-revalidate")
+}
+
+// pushBodySlack is how much more than max_push_size a push request's
+// inflated body may have: the ref update commands and framing that git does
+// not count against receive.maxInputSize.
+const pushBodySlack = 1 << 20
+
+// errPushTooLarge is the read error for a push body past its limit.
+var errPushTooLarge = errors.New("push is larger than max_push_size")
+
+// limitedReader reads from r until n bytes have been read, then fails with
+// errPushTooLarge rather than ending cleanly, so git sees a failed read and
+// not a short pack.
+type limitedReader struct {
+	r io.Reader
+	n int64
+}
+
+func (l *limitedReader) Read(p []byte) (int, error) {
+	if l.n <= 0 {
+		// Only fail if there is more to read.
+		var b [1]byte
+		if n, err := l.r.Read(b[:]); n > 0 {
+			return 0, errPushTooLarge
+		} else if err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	if int64(len(p)) > l.n {
+		p = p[:l.n]
+	}
+	n, err := l.r.Read(p)
+	l.n -= int64(n)
+	return n, err
 }

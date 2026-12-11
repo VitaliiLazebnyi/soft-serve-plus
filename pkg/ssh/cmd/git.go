@@ -348,6 +348,8 @@ func (cmds *Commands) newGitRequest(cmd *cobra.Command, args []string) (*gitRequ
 			Env:    envs,
 			Dir:    hooks.RepoPath(cfg, name),
 			Logger: logger,
+
+			MaxInputSize: cfg.MaxPushSize,
 		},
 	}, nil
 }

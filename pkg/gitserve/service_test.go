@@ -1381,3 +1381,30 @@ func TestReceivePackRunsRepositoryHooks(t *testing.T) {
 		})
 	}
 }
+
+// gitCommand passes the push size limit to receive-pack only.
+func TestGitCommandMaxInputSize(t *testing.T) {
+	t.Parallel()
+	const want = "receive.maxInputSize=1234"
+	has := func(args []string) bool {
+		for _, a := range args {
+			if a == want {
+				return true
+			}
+		}
+		return false
+	}
+	scmd := ServiceCommand{Dir: t.TempDir(), MaxInputSize: 1234}
+	if !has(gitCommand(t.Context(), ReceivePackService, scmd).Args) {
+		t.Errorf("receive-pack args lack %s", want)
+	}
+	if has(gitCommand(t.Context(), UploadPackService, scmd).Args) {
+		t.Errorf("upload-pack args have %s", want)
+	}
+	scmd.MaxInputSize = 0
+	for _, a := range gitCommand(t.Context(), ReceivePackService, scmd).Args {
+		if strings.HasPrefix(a, "receive.maxInputSize") {
+			t.Errorf("unlimited receive-pack args have %s", a)
+		}
+	}
+}

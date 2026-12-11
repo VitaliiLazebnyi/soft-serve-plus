@@ -2863,3 +2863,29 @@ func TestEmptyEnvListsCoverEveryList(t *testing.T) {
 		t.Fatalf("found only %d list settings: %q", len(names), names)
 	}
 }
+
+func TestMaxPushSize(t *testing.T) {
+	t.Setenv("SOFT_SERVE_MAX_PUSH_SIZE", "")
+	if err := os.Unsetenv("SOFT_SERVE_MAX_PUSH_SIZE"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	if err := parseEnv(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.MaxPushSize; got != 5<<30 {
+		t.Fatalf("cfg.MaxPushSize = %v, want %v", got, int64(5<<30))
+	}
+	t.Setenv("SOFT_SERVE_MAX_PUSH_SIZE", "42")
+	cfg = DefaultConfig()
+	if err := parseEnv(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.MaxPushSize; got != 42 {
+		t.Fatalf("cfg.MaxPushSize = %v, want 42", got)
+	}
+	cfg.MaxPushSize = -1
+	if err := cfg.checkNotNegative(); err == nil {
+		t.Fatal("a negative max_push_size was accepted")
+	}
+}
