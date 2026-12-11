@@ -1,0 +1,21 @@
+# vi: set ft=conf
+
+# Pushing a SHA-256 repository to a new name on a SHA-1 server fails in git;
+# the server tells the client to create the repository first.
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+soft settings anon-access read-write
+
+exec git init --object-format=sha256 -b master s256
+mkfile ./s256/README.md '# Hello'
+git -C s256 add -A
+git -C s256 commit -m first
+! git -C s256 push ssh://localhost:$SSH_PORT/ghost HEAD:refs/heads/master
+stderr 'repo create ghost --object-format sha256'
+
+# creating it first in that format works
+soft repo create made --object-format sha256
+git -C s256 push ssh://localhost:$SSH_PORT/made HEAD:refs/heads/master
+
+[windows] stopserver
