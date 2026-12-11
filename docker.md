@@ -84,8 +84,8 @@ docker-compose).
 
 ## Behind a reverse proxy
 
-The HTTP server serves at most 16 git and LFS requests at once from one client
-address (`http.max_connections_per_ip`). A reverse proxy in another container,
+The HTTP server serves at most 16 git, LFS and `go get` requests at once from
+one client address (`http.max_connections_per_ip`). A reverse proxy in another container,
 such as nginx, Traefik or Caddy in the same compose project, or Docker's
 userland proxy for a published port, connects from a non-loopback address, so
 every client it forwards shares those 16. Set
