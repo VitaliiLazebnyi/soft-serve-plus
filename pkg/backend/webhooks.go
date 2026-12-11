@@ -540,21 +540,42 @@ func (d *Backend) sendAfterChange(ctx context.Context, ev webhook.EventPayload) 
 // answer, each send taking up to the per-hook timeout, then only delays and
 // drops its own events, and the others keep being sent.
 //
+// Nor can one owner's repositories: maxOwnerRunningDeliveries caps the senders
+// all of one owner's repositories use at once, so a user with many
+// repositories whose receivers stall still leaves senders for everyone else.
+// A push is one delivery however many refs it carries, so
+// maxPushJobEvents and maxPushJobTime bound how much of a sender one push can
+// take (see sendPushEvents).
+//
 // maxRepoRunningDeliveries is 1 so that one repository's events are sent one
 // at a time, in the order they were queued. A payload carries the state at
 // the time of its change, so a receiver handed two of them out of order, such
 // as making a repository private and then public again, would end in the
 // wrong state.
 const (
-	maxBackgroundDeliveries  = 32
-	maxQueuedDeliveries      = 1024
-	maxRepoRunningDeliveries = 1
-	maxRepoDeliveries        = 64
+	maxBackgroundDeliveries   = 32
+	maxQueuedDeliveries       = 1024
+	maxRepoRunningDeliveries  = 1
+	maxOwnerRunningDeliveries = 8
+	maxRepoDeliveries         = 64
 )
 
 // errDeliveryQueueFull is recorded for an event that was dropped because the
 // delivery queue was full.
 var errDeliveryQueueFull = errors.New("not sent: webhook delivery queue is full")
+
+// maxPushJobEvents and maxPushJobTime bound one push's delivery, which sends
+// every event of every ref, each to up to the hook limit of receivers that may
+// each take the per-hook timeout. Events past either bound are recorded as
+// failed deliveries rather than sent, so they can be redelivered.
+const (
+	maxPushJobEvents = 100
+	maxPushJobTime   = 5 * time.Minute
+)
+
+// errPushJobBudget is recorded for a push event that was not sent because its
+// delivery used up maxPushJobEvents or maxPushJobTime.
+var errPushJobBudget = errors.New("not sent: push webhook delivery used up its share of the sender")
 
 // errRepoDeliveriesFull is recorded for an event that was dropped because its
 // repository already had maxRepoDeliveries events queued or running.
@@ -586,7 +607,11 @@ func (d *Backend) deliverAfterChange(ctx context.Context, hooks []models.Webhook
 	}
 
 	var reason error
-	switch d.deliveries.enqueue(ev.RepositoryID(), send) {
+	var owner int64
+	if o, ok := ev.(interface{ OwnerID() int64 }); ok {
+		owner = o.OwnerID()
+	}
+	switch d.deliveries.enqueue(owner, ev.RepositoryID(), send) {
 	case enqueueClosed:
 		d.logger.Warn("webhook event skipped: server is shutting down", "event", ev.Event(), "repo_id", ev.RepositoryID())
 	case enqueueFull:
@@ -616,7 +641,11 @@ const (
 // deliveryQueue runs webhook deliveries on at most maxWorkers goroutines, with
 // at most maxPending deliveries waiting. Each delivery belongs to a
 // repository, and no repository has more than maxRepoRunning deliveries
-// running or more than maxRepo queued plus running. Queued deliveries are
+// running or more than maxRepo queued plus running. Each repository also
+// belongs to an owner, and the repositories of one owner together have no more
+// than maxOwnerRunning deliveries running; owner 0 is not limited. A queued
+// delivery held back by its owner's cap leaves its worker free for others, and
+// is taken when one of that owner's deliveries finishes. Queued deliveries are
 // taken from the repositories in turn, so one repository's backlog does not
 // hold back the others'. One repository's deliveries start in the order they
 // were queued, so with maxRepoRunning at 1 they also finish in that order.
@@ -625,17 +654,19 @@ const (
 // for them. Once closed, it refuses new ones, so a request still running
 // during shutdown cannot add to a count that is already being waited on.
 type deliveryQueue struct {
-	maxWorkers     int
-	maxPending     int
-	maxRepoRunning int
-	maxRepo        int
-	logger         *log.Logger
+	maxWorkers      int
+	maxPending      int
+	maxRepoRunning  int
+	maxOwnerRunning int
+	maxRepo         int
+	logger          *log.Logger
 
 	mu      sync.Mutex
 	closed  bool
 	workers int
 	queued  int                       // waiting, over all repositories
 	repos   map[int64]*repoDeliveries // repositories with deliveries queued or running
+	owners  map[int64]int             // running deliveries per owner, without the unlimited owner 0
 	backlog []int64                   // repositories with queued deliveries, in turn order
 	count   int                       // queued plus running
 	idle    chan struct{}
@@ -643,39 +674,49 @@ type deliveryQueue struct {
 
 // repoDeliveries is one repository's share of a deliveryQueue.
 type repoDeliveries struct {
+	owner   int64
 	running int
 	queued  []func()
 }
 
 func newDeliveryQueue(maxWorkers, maxPending int, logger *log.Logger) *deliveryQueue {
 	return &deliveryQueue{
-		maxWorkers:     maxWorkers,
-		maxPending:     maxPending,
-		maxRepoRunning: maxRepoRunningDeliveries,
-		maxRepo:        maxRepoDeliveries,
-		logger:         logger,
-		repos:          map[int64]*repoDeliveries{},
+		maxWorkers:      maxWorkers,
+		maxPending:      maxPending,
+		maxRepoRunning:  maxRepoRunningDeliveries,
+		maxOwnerRunning: maxOwnerRunningDeliveries,
+		maxRepo:         maxRepoDeliveries,
+		logger:          logger,
+		repos:           map[int64]*repoDeliveries{},
+		owners:          map[int64]int{},
 	}
 }
 
-// enqueue starts job for repository repoID on a new goroutine if one is free,
+// ownerFree reports whether owner may run another delivery. The caller holds
+// q.mu.
+func (q *deliveryQueue) ownerFree(owner int64) bool {
+	return owner == 0 || q.owners[owner] < q.maxOwnerRunning
+}
+
+// enqueue starts job for repository repoID, owned by owner, on a new goroutine if one is free,
 // the repository has not used up its share of them and has nothing queued
 // ahead of job, or queues it. It never blocks on a running job.
-func (q *deliveryQueue) enqueue(repoID int64, job func()) enqueueResult {
+func (q *deliveryQueue) enqueue(owner, repoID int64, job func()) enqueueResult {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	r := q.repos[repoID]
 	if r == nil {
-		r = &repoDeliveries{}
+		r = &repoDeliveries{owner: owner}
 	}
 	switch {
 	case q.closed:
 		return enqueueClosed
 	case r.running+len(r.queued) >= q.maxRepo:
 		return enqueueRepoFull
-	case q.workers < q.maxWorkers && r.running < q.maxRepoRunning && len(r.queued) == 0:
+	case q.workers < q.maxWorkers && r.running < q.maxRepoRunning && len(r.queued) == 0 && q.ownerFree(r.owner):
 		q.workers++
 		r.running++
+		q.ownerStart(r.owner)
 		go q.work(repoID, job)
 	case q.queued < q.maxPending:
 		if len(r.queued) == 0 {
@@ -700,6 +741,7 @@ func (q *deliveryQueue) work(repoID int64, job func()) {
 		q.mu.Lock()
 		r := q.repos[repoID]
 		r.running--
+		q.ownerStop(r.owner)
 		if r.running == 0 && len(r.queued) == 0 {
 			delete(q.repos, repoID)
 		}
@@ -724,18 +766,20 @@ func (q *deliveryQueue) work(repoID int64, job func()) {
 // backlog if it has more queued. It reports false when there is none. The
 // caller holds q.mu.
 //
-// A repository skipped for being at its cap has a job running, and the worker
-// that finishes it calls next again, so its queued jobs are not stranded.
+// A repository skipped for being at its cap, or for its owner being at theirs,
+// has a job running, and the worker that finishes it calls next again, so its
+// queued jobs are not stranded.
 func (q *deliveryQueue) next() (int64, func(), bool) {
 	for i, repoID := range q.backlog {
 		r := q.repos[repoID]
-		if r.running >= q.maxRepoRunning {
+		if r.running >= q.maxRepoRunning || !q.ownerFree(r.owner) {
 			continue
 		}
 		job := r.queued[0]
 		r.queued[0] = nil
 		r.queued = r.queued[1:]
 		r.running++
+		q.ownerStart(r.owner)
 		q.queued--
 		q.backlog = append(q.backlog[:i], q.backlog[i+1:]...)
 		if len(r.queued) > 0 {
@@ -744,6 +788,22 @@ func (q *deliveryQueue) next() (int64, func(), bool) {
 		return repoID, job, true
 	}
 	return 0, nil, false
+}
+
+// ownerStart and ownerStop count a running delivery of owner. The caller holds
+// q.mu.
+func (q *deliveryQueue) ownerStart(owner int64) {
+	if owner != 0 {
+		q.owners[owner]++
+	}
+}
+
+func (q *deliveryQueue) ownerStop(owner int64) {
+	if owner != 0 {
+		if q.owners[owner]--; q.owners[owner] == 0 {
+			delete(q.owners, owner)
+		}
+	}
 }
 
 // run runs one job. A panic in it is logged rather than allowed to crash the

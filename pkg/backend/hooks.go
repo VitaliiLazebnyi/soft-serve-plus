@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/db"
@@ -159,7 +160,7 @@ func (d *Backend) queuePushEvents(ctx context.Context, repo proto.Repository, us
 		d.sendPushEvents(bg, repo.ID(), user, refs, subs)
 	}
 	var reason error
-	switch d.deliveries.enqueue(repo.ID(), job) {
+	switch d.deliveries.enqueue(repo.UserID(), repo.ID(), job) {
 	case enqueueClosed:
 		d.logger.Warn("push webhook events skipped: server is shutting down", "repo_id", repo.ID(), "refs", len(refs))
 	case enqueueFull:
@@ -192,7 +193,9 @@ func (d *Backend) queuePushEvents(ctx context.Context, repo proto.Repository, us
 // with ID id. It runs on the delivery queue. The repository is read again,
 // so the payloads describe it as it is now, under its current name. Each
 // payload is built just before it is sent, so a push of many refs holds one
-// at a time. A job queued before shutdown runs like any other; shutdown's
+// at a time. One push may not keep a sender for long: after maxPushJobEvents
+// events or maxPushJobTime, the rest are recorded as failed deliveries, so
+// they can be redelivered, instead of sent. A job queued before shutdown runs like any other; shutdown's
 // wait for the queue (WaitForDeliveries) bounds it.
 func (d *Backend) sendPushEvents(ctx context.Context, id int64, user proto.User, refs []hooks.HookArg, subs pushSubscribers) {
 	m, err := d.store.GetRepoByID(ctx, d.db, id)
@@ -205,12 +208,36 @@ func (d *Backend) sendPushEvents(ctx context.Context, id int64, user proto.User,
 		return
 	}
 	repo := d.repoFromRow(m.Name, m)
-	d.forEachPushEvent(ctx, repo, user, refs, subs, func(whs []models.Webhook, ev webhook.EventPayload) bool {
+	deadline := time.Now().Add(maxPushJobTime)
+	sent, skipped := 0, 0
+	var giveUp time.Time
+	done := d.forEachPushEvent(ctx, repo, user, refs, subs, func(whs []models.Webhook, ev webhook.EventPayload) bool {
+		if sent >= maxPushJobEvents || !time.Now().Before(deadline) {
+			// Recording the rest has a bound of its own, or a push of
+			// very many refs would hold the sender just to record them.
+			if giveUp.IsZero() {
+				giveUp = time.Now().Add(afterChangeTimeout)
+			} else if time.Now().After(giveUp) {
+				return false
+			}
+			skipped++
+			if err := d.webhooks.RecordUndelivered(ctx, whs, ev, errPushJobBudget); err != nil {
+				d.logger.Error("push webhook event over budget not recorded", "event", ev.Event(), "repo_id", ev.RepositoryID(), "err", err)
+			}
+			return true
+		}
+		sent++
 		if err := d.webhooks.Deliver(ctx, whs, ev); err != nil {
 			d.logEventNotDelivered(ev, err)
 		}
 		return true
 	})
+	if skipped > 0 {
+		d.logger.Warn("push webhook events over budget recorded without sending", "repo_id", id, "sent", sent, "recorded", skipped)
+	}
+	if left := len(refs) - done; left > 0 && ctx.Err() == nil {
+		d.logger.Error("push webhook events over budget not recorded: out of time", "repo_id", id, "refs_not_recorded", left)
+	}
 }
 
 // forEachPushEvent builds, for each ref in order, the branch/tag event of a

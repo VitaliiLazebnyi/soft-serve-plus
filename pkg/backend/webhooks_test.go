@@ -1644,7 +1644,7 @@ func blockDeliveries(t *testing.T, e whEnv, maxPending int) func() {
 	e.be.deliveries = newDeliveryQueue(1, maxPending, e.be.logger)
 	release := make(chan struct{})
 	started := make(chan struct{})
-	e.be.deliveries.enqueue(0, func() {
+	e.be.deliveries.enqueue(0, 0, func() {
 		close(started)
 		<-release
 	})
@@ -1736,7 +1736,7 @@ func TestDeliveryQueueBoundsWorkers(t *testing.T) {
 	// when the rest are enqueued.
 	release := make(chan struct{})
 	for i := 0; i < 50; i++ {
-		if got := q.enqueue(int64(i), func() {
+		if got := q.enqueue(0, int64(i), func() {
 			mu.Lock()
 			running++
 			peak = max(peak, running)
@@ -1781,8 +1781,8 @@ func TestDeliveryQueueBoundsWorkers(t *testing.T) {
 	if got := peak; got != 2 {
 		t.Fatalf("peak = %v, want %v", got, 2)
 	}
-	if got := q.enqueue(1, func() {}); got != enqueueClosed {
-		t.Fatalf("q.enqueue(1, func() {}) = %v, want %v", got, enqueueClosed)
+	if got := q.enqueue(0, 1, func() {}); got != enqueueClosed {
+		t.Fatalf("q.enqueue(0, 1, func() {}) = %v, want %v", got, enqueueClosed)
 	}
 }
 
@@ -1804,16 +1804,16 @@ func TestDeliveryQueueCapsRunningPerRepo(t *testing.T) {
 	started := make(chan struct{}, 5)
 	release := make(chan struct{})
 	for i := 0; i < 5; i++ {
-		if got := q.enqueue(1, blocker(started, release)); got != enqueued {
-			t.Fatalf("q.enqueue(1, blocker(started, release)) = %v, want %v", got, enqueued)
+		if got := q.enqueue(0, 1, blocker(started, release)); got != enqueued {
+			t.Fatalf("q.enqueue(0, 1, blocker(started, release)) = %v, want %v", got, enqueued)
 		}
 	}
 	<-started
 	<-started
 
 	ran := make(chan struct{})
-	if got := q.enqueue(2, func() { close(ran) }); got != enqueued {
-		t.Fatalf("q.enqueue(2, func() { close(ran) }) = %v, want %v", got, enqueued)
+	if got := q.enqueue(0, 2, func() { close(ran) }); got != enqueued {
+		t.Fatalf("q.enqueue(0, 2, func() { close(ran) }) = %v, want %v", got, enqueued)
 	}
 	<-ran
 
@@ -1847,7 +1847,7 @@ func TestDeliveryQueueSendsRepoEventsInOrder(t *testing.T) {
 	release := make(chan struct{})
 	var mu sync.Mutex
 	var order []int
-	if got := q.enqueue(1, func() {
+	if got := q.enqueue(0, 1, func() {
 		started <- struct{}{}
 		<-release
 		mu.Lock()
@@ -1858,7 +1858,7 @@ func TestDeliveryQueueSendsRepoEventsInOrder(t *testing.T) {
 	}
 	<-started
 	for i := 2; i <= 4; i++ {
-		if got := q.enqueue(1, func() {
+		if got := q.enqueue(0, 1, func() {
 			mu.Lock()
 			order = append(order, i)
 			mu.Unlock()
@@ -1892,23 +1892,23 @@ func TestDeliveryQueueCapsPendingPerRepo(t *testing.T) {
 	q.maxRepo = 3
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
-	if got := q.enqueue(1, blocker(started, release)); got != enqueued {
-		t.Fatalf("q.enqueue(1, blocker(started, release)) = %v, want %v", got, enqueued)
+	if got := q.enqueue(0, 1, blocker(started, release)); got != enqueued {
+		t.Fatalf("q.enqueue(0, 1, blocker(started, release)) = %v, want %v", got, enqueued)
 	}
 	<-started
 
-	if got := q.enqueue(1, func() {}); got != enqueued {
-		t.Fatalf("q.enqueue(1, func() {}) = %v, want %v", got, enqueued)
+	if got := q.enqueue(0, 1, func() {}); got != enqueued {
+		t.Fatalf("q.enqueue(0, 1, func() {}) = %v, want %v", got, enqueued)
 	}
-	if got := q.enqueue(1, func() {}); got != enqueued {
-		t.Fatalf("q.enqueue(1, func() {}) = %v, want %v", got, enqueued)
+	if got := q.enqueue(0, 1, func() {}); got != enqueued {
+		t.Fatalf("q.enqueue(0, 1, func() {}) = %v, want %v", got, enqueued)
 	}
-	if got := q.enqueue(1, func() {}); got != enqueueRepoFull {
-		t.Fatalf("q.enqueue(1, func() {}) = %v, want %v", got, enqueueRepoFull)
+	if got := q.enqueue(0, 1, func() {}); got != enqueueRepoFull {
+		t.Fatalf("q.enqueue(0, 1, func() {}) = %v, want %v", got, enqueueRepoFull)
 	}
 	ran := make(chan struct{})
-	if got := q.enqueue(2, func() { close(ran) }); got != enqueued {
-		t.Fatalf("q.enqueue(2, func() { close(ran) }) = %v, want %v", got, enqueued)
+	if got := q.enqueue(0, 2, func() { close(ran) }); got != enqueued {
+		t.Fatalf("q.enqueue(0, 2, func() { close(ran) }) = %v, want %v", got, enqueued)
 	}
 
 	close(release)
@@ -1927,15 +1927,15 @@ func TestDeliveryQueueTakesReposInTurn(t *testing.T) {
 	q := newDeliveryQueue(1, 100, log.New(io.Discard))
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
-	if got := q.enqueue(0, blocker(started, release)); got != enqueued {
-		t.Fatalf("q.enqueue(0, blocker(started, release)) = %v, want %v", got, enqueued)
+	if got := q.enqueue(0, 0, blocker(started, release)); got != enqueued {
+		t.Fatalf("q.enqueue(0, 0, blocker(started, release)) = %v, want %v", got, enqueued)
 	}
 	<-started
 
 	var order []int64 // written by the single worker only
 	for _, repo := range []int64{1, 1, 1, 2} {
-		if got := q.enqueue(repo, func() { order = append(order, repo) }); got != enqueued {
-			t.Fatalf("q.enqueue(repo, func() { order = append(order, repo) }) = %v, want %v", got, enqueued)
+		if got := q.enqueue(0, repo, func() { order = append(order, repo) }); got != enqueued {
+			t.Fatalf("q.enqueue(0, repo, func() { order = append(order, repo) }) = %v, want %v", got, enqueued)
 		}
 	}
 	close(release)
@@ -1977,8 +1977,8 @@ func TestDeliveryForBusyRepoIsDroppedAndRecorded(t *testing.T) {
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
-	if got := e.be.deliveries.enqueue(e.repo.ID(), blocker(started, release)); got != enqueued {
-		t.Fatalf("e.be.deliveries.enqueue(e.repo.ID(), blocker(started, release)) = %v, want %v", got, enqueued)
+	if got := e.be.deliveries.enqueue(0, e.repo.ID(), blocker(started, release)); got != enqueued {
+		t.Fatalf("e.be.deliveries.enqueue(0, e.repo.ID(), blocker(started, release)) = %v, want %v", got, enqueued)
 	}
 	<-started
 
@@ -2045,12 +2045,12 @@ func TestDeliveryForBusyRepoIsDroppedAndRecorded(t *testing.T) {
 func TestDeliveryPanicIsRecovered(t *testing.T) {
 	t.Parallel()
 	e := newWebhookEnv(t)
-	if got := e.be.deliveries.enqueue(1, func() { panic("boom") }); got != enqueued {
-		t.Fatalf("e.be.deliveries.enqueue(1, func() { panic(\"boom\") }) = %v, want %v", got, enqueued)
+	if got := e.be.deliveries.enqueue(0, 1, func() { panic("boom") }); got != enqueued {
+		t.Fatalf("e.be.deliveries.enqueue(0, 1, func() { panic(\"boom\") }) = %v, want %v", got, enqueued)
 	}
 	ran := make(chan struct{})
-	if got := e.be.deliveries.enqueue(1, func() { close(ran) }); got != enqueued {
-		t.Fatalf("e.be.deliveries.enqueue(1, func() { close(ran) }) = %v, want %v", got, enqueued)
+	if got := e.be.deliveries.enqueue(0, 1, func() { close(ran) }); got != enqueued {
+		t.Fatalf("e.be.deliveries.enqueue(0, 1, func() { close(ran) }) = %v, want %v", got, enqueued)
 	}
 	<-ran
 	e.be.WaitForDeliveries(e.ctx)
@@ -2065,8 +2065,8 @@ func TestWaitForDeliveriesLogsPendingAndStopsOnCancel(t *testing.T) {
 	t.Parallel()
 	e := newWebhookEnv(t)
 	blockDeliveries(t, e, 1)
-	if got := e.be.deliveries.enqueue(1, func() {}); got != enqueued {
-		t.Fatalf("e.be.deliveries.enqueue(1, func() {}) = %v, want %v", got, enqueued)
+	if got := e.be.deliveries.enqueue(0, 1, func() {}); got != enqueued {
+		t.Fatalf("e.be.deliveries.enqueue(0, 1, func() {}) = %v, want %v", got, enqueued)
 	}
 
 	ctx, cancel := context.WithCancel(e.ctx)
@@ -2102,8 +2102,8 @@ func TestWaitForDeliveriesLogsPendingAndStopsOnCancel(t *testing.T) {
 func TestStopDeliveriesClosesWithoutWaiting(t *testing.T) {
 	e := newWebhookEnv(t)
 	blockDeliveries(t, e, 1)
-	if got := e.be.deliveries.enqueue(1, func() {}); got != enqueued {
-		t.Fatalf("e.be.deliveries.enqueue(1, func() {}) = %v, want %v", got, enqueued)
+	if got := e.be.deliveries.enqueue(0, 1, func() {}); got != enqueued {
+		t.Fatalf("e.be.deliveries.enqueue(0, 1, func() {}) = %v, want %v", got, enqueued)
 	}
 
 	// The deliveries stay blocked until the test ends, so StopDeliveries
@@ -2121,8 +2121,8 @@ func TestStopDeliveriesClosesWithoutWaiting(t *testing.T) {
 	if !e.be.deliveries.closedForTest() {
 		t.Fatal("not true: e.be.deliveries.closedForTest()")
 	}
-	if got := e.be.deliveries.enqueue(2, func() {}); got != enqueueClosed {
-		t.Fatalf("e.be.deliveries.enqueue(2, func() {}) = %v, want %v", got, enqueueClosed)
+	if got := e.be.deliveries.enqueue(0, 2, func() {}); got != enqueueClosed {
+		t.Fatalf("e.be.deliveries.enqueue(0, 2, func() {}) = %v, want %v", got, enqueueClosed)
 	}
 }
 
@@ -2960,5 +2960,54 @@ func TestWebhookDeliveryNonUTF8ResponsePostgres(t *testing.T) {
 		if strings.Contains(full.ResponseBody, "\x00") {
 			t.Fatal("not true: !strings.Contains(full.ResponseBody, \"\\x00\")")
 		}
+	}
+}
+
+// One owner's repositories never hold more than their share of the senders,
+// so another owner's delivery starts at once even while the first owner's
+// receivers never answer, and the first owner's backlog runs once a share is
+// free.
+func TestDeliveryQueueCapsRunningPerOwner(t *testing.T) {
+	t.Parallel()
+	q := newDeliveryQueue(8, 100, log.New(io.Discard))
+	q.maxOwnerRunning = 2
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	for repo := int64(1); repo <= 4; repo++ {
+		if got := q.enqueue(7, repo, blocker(started, release)); got != enqueued {
+			t.Fatalf("q.enqueue(7, %d, blocker(started, release)) = %v, want %v", repo, got, enqueued)
+		}
+	}
+	<-started
+	<-started
+
+	ran := make(chan struct{})
+	if got := q.enqueue(8, 5, func() { close(ran) }); got != enqueued {
+		t.Fatalf("q.enqueue(8, 5, func() { close(ran) }) = %v, want %v", got, enqueued)
+	}
+	<-ran
+
+	q.mu.Lock()
+	if got := q.owners[7]; got != 2 {
+		t.Fatalf("q.owners[7] = %v, want %v", got, 2)
+	}
+	if got := q.queued; got != 2 {
+		t.Fatalf("q.queued = %v, want %v", got, 2)
+	}
+	q.mu.Unlock()
+	if got := len(started); got != 0 {
+		t.Fatalf("len(started) = %v, want %v", got, 0)
+	}
+
+	close(release)
+	_, finished := q.close()
+	<-finished
+	if got := len(started); got != 2 {
+		t.Fatalf("len(started) = %v, want %v", got, 2)
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if got := len(q.owners); got != 0 {
+		t.Fatalf("len(q.owners) = %v, want %v", got, 0)
 	}
 }
