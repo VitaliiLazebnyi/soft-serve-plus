@@ -13,6 +13,35 @@ import (
 	"time"
 )
 
+// MaxCommitObjectSize is how much of a commit object CatFileCommit and
+// CatFileCommits read. A pushed commit can carry a message of any size, and
+// every log, blame or push hook that loads it would hold the whole message in
+// memory (twice, once as the raw object and once as the message string). What
+// is past the limit is dropped and CommitMessageTruncated is put at the end of
+// the message.
+var MaxCommitObjectSize int64 = 1 << 20
+
+// CommitMessageTruncated ends the message of a commit whose object was larger
+// than MaxCommitObjectSize.
+const CommitMessageTruncated = "\n[commit message truncated]\n"
+
+// truncateCommitData cuts the raw data of a commit object, of which only the
+// first MaxCommitObjectSize bytes were read, to whole header lines, so that
+// parseCommit does not meet a half of a header, and reports the cut with
+// CommitMessageTruncated at the end of the message.
+func truncateCommitData(data []byte) []byte {
+	if !bytes.Contains(data, []byte("\n\n")) {
+		// The limit ended inside the headers: keep the whole lines of them.
+		if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
+			data = data[:i+1]
+		} else {
+			data = nil
+		}
+		data = append(data[:len(data):len(data)], '\n')
+	}
+	return append(data[:len(data):len(data)], CommitMessageTruncated...)
+}
+
 // parseCommit parses commit information from the (uncompressed) raw data of the
 // commit object. It assumes "\n\n" separates the header from the rest of the
 // message.
@@ -99,12 +128,25 @@ func (r *Repository) CatFileCommit(rev string, opts ...CatFileCommitOptions) (*C
 		return nil, err
 	}
 
-	stdout, err := NewCommand("cat-file").
+	// Read one byte more than the limit to tell a commit of exactly that size
+	// from a larger one. limitWriter drops the rest while git is still
+	// writing it.
+	var buf, stderr bytes.Buffer
+	err = NewCommand("cat-file").
 		AddOptions(opt.CommandOptions).
 		AddArgs("commit", commitID).
-		RunInDirWithTimeout(opt.Timeout, r.path)
+		RunInDirWithOptions(r.path, RunInDirOptions{
+			Stdout:  &limitWriter{W: &buf, N: MaxCommitObjectSize + 1},
+			Stderr:  &stderr,
+			Timeout: opt.Timeout,
+		})
 	if err != nil {
-		return nil, err
+		return nil, concatenateError(err, stderr.String())
+	}
+
+	stdout := buf.Bytes()
+	if int64(len(stdout)) > MaxCommitObjectSize {
+		stdout = truncateCommitData(stdout[:MaxCommitObjectSize])
 	}
 
 	c, err := parseCommit(stdout)
