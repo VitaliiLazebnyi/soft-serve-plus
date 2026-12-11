@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -56,23 +57,41 @@ func (r *Repository) CatFileCommits(ids []string, opts ...CatFileCommitOptions) 
 		return commits, errs, nil
 	}
 
-	var stdout, stderr bytes.Buffer
-	err := NewCommand("cat-file", "--batch").
-		AddOptions(opt.CommandOptions).
-		RunInDirWithOptions(r.path, RunInDirOptions{
-			Stdin:   strings.NewReader(stdin.String()),
-			Stdout:  &stdout,
-			Stderr:  &stderr,
-			Timeout: opt.Timeout,
-		})
-	if err != nil {
+	// Read git's output as it comes, so that what is past
+	// MaxCommitObjectSize in a commit can be dropped instead of held.
+	var stderr bytes.Buffer
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := NewCommand("cat-file", "--batch").
+			AddOptions(opt.CommandOptions).
+			RunInDirWithOptions(r.path, RunInDirOptions{
+				Stdin:   strings.NewReader(stdin.String()),
+				Stdout:  pw,
+				Stderr:  &stderr,
+				Timeout: opt.Timeout,
+			})
+		pw.Close()
+		done <- err
+	}()
+	commits, errs, err := r.readCatFileBatch(bufio.NewReader(pr), ids, missing, commits, errs)
+	// Stop git if the reading ended early, then wait for it.
+	pr.CloseWithError(io.ErrClosedPipe)
+	if runErr := <-done; runErr != nil && (err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, nil, fmt.Errorf("%w - %s", err, msg)
+			return nil, nil, fmt.Errorf("%w - %s", runErr, msg)
 		}
+		return nil, nil, runErr
+	}
+	if err != nil {
 		return nil, nil, err
 	}
+	return commits, errs, nil
+}
 
-	rd := bufio.NewReader(&stdout)
+// readCatFileBatch reads the output of "git cat-file --batch" for the ids at
+// the positions of missing into commits and errs.
+func (r *Repository) readCatFileBatch(rd *bufio.Reader, ids []string, missing []int, commits []*Commit, errs []error) ([]*Commit, []error, error) {
 	for _, i := range missing {
 		// "<id> <type> <size>", or "<name> missing".
 		header, err := rd.ReadString('\n')
@@ -90,14 +109,26 @@ func (r *Repository) CatFileCommits(ids []string, opts ...CatFileCommitOptions) 
 		if err != nil || size < 0 {
 			return nil, nil, fmt.Errorf("unexpected cat-file header %q", strings.TrimSpace(header))
 		}
-		data := make([]byte, size+1) // the object and the newline after it
-		if _, err := io.ReadFull(rd, data); err != nil {
-			return nil, nil, fmt.Errorf("read cat-file object for %q: %w", ids[i], err)
-		}
 		if fields[1] != "commit" {
 			return nil, nil, fmt.Errorf("%s is a %s, not a commit", ids[i], fields[1])
 		}
-		c, err := parseCommitSafe(data[:size])
+		// Keep at most MaxCommitObjectSize of the object, and drop the rest
+		// and the newline after it.
+		keep := int64(size)
+		if keep > MaxCommitObjectSize {
+			keep = MaxCommitObjectSize
+		}
+		data := make([]byte, keep)
+		if _, err := io.ReadFull(rd, data); err != nil {
+			return nil, nil, fmt.Errorf("read cat-file object for %q: %w", ids[i], err)
+		}
+		if _, err := io.CopyN(io.Discard, rd, int64(size)-keep+1); err != nil {
+			return nil, nil, fmt.Errorf("read cat-file object for %q: %w", ids[i], err)
+		}
+		if int64(size) > keep {
+			data = truncateCommitData(data)
+		}
+		c, err := parseCommitSafe(data)
 		if err != nil {
 			errs[i] = err
 			continue
