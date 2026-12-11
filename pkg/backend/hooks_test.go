@@ -25,13 +25,19 @@ func (e whEnv) afterPush(t *testing.T, user proto.User, refs []hooks.HookArg) {
 	e.drainDeliveries(t)
 }
 
+// drainTimeout bounds a wait for the webhook queues to empty. A push of a
+// hundred events takes over a minute on the Windows CI runners, where each
+// recorded delivery is a slow SQLite commit, so the bound is generous: it
+// only keeps a stuck queue from hanging the test run.
+const drainTimeout = 5 * time.Minute
+
 // drainDeliveries waits until no delivery is queued or running.
 func (e whEnv) drainDeliveries(t *testing.T) {
 	t.Helper()
 	_, idle := e.be.deliveries.pending()
 	select {
 	case <-idle:
-	case <-time.After(time.Minute):
+	case <-time.After(drainTimeout):
 		t.Fatal("timed out waiting for the webhook deliveries")
 	}
 }
@@ -42,7 +48,7 @@ func (e whEnv) drainRecordings(t *testing.T) {
 	_, idle := e.be.recorder.pending()
 	select {
 	case <-idle:
-	case <-time.After(time.Minute):
+	case <-time.After(drainTimeout):
 		t.Fatal("timed out waiting for the dropped events to be recorded")
 	}
 }
