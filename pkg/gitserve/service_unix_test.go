@@ -5,6 +5,7 @@ package gitserve
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -50,5 +51,54 @@ func TestUploadPackChildStoppedOnCancel(t *testing.T) {
 			t.Fatalf("child %d of the service is still running after cancel", pid)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestSignalGroupSkipsReapedLeader checks that the group is not signalled
+// once its leader was waited for: its pid can then belong to an unrelated
+// process, so a helper git left behind is not worth the risk.
+func TestSignalGroupSkipsReapedLeader(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found")
+	}
+	cmd := exec.CommandContext(t.Context(), sh, "-c", "sleep 60 >/dev/null 2>&1 & echo $!")
+	ownProcessGroup(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatalf("reading the helper pid: %v", err)
+	}
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) }) //nolint: errcheck
+
+	// Output waited for sh, which left sleep in its group.
+	if err := signalGroup(cmd, syscall.SIGKILL); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("expected os.ErrProcessDone, got %v", err)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("the helper was signalled after its leader was reaped: %v", err)
+	}
+}
+
+// TestSignalGroupKillsLiveLeader checks that the group of a git that was not
+// waited for yet is signalled, helpers included.
+func TestSignalGroupKillsLiveLeader(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found")
+	}
+	cmd := exec.CommandContext(t.Context(), sh, "-c", "sleep 60 & wait")
+	ownProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := terminateGroup(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("expected the leader to be stopped by the signal")
 	}
 }
