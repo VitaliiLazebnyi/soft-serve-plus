@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"charm.land/log/v2"
@@ -169,7 +171,26 @@ type MirrorPull struct {
 	// syncLFS stores the LFS objects a mirror sync fetched pointers to:
 	// Backend.SyncRepoLFSObjects.
 	syncLFS func(ctx context.Context, repo proto.Repository, client backend.LFSClient) error
+
+	// recordSync records the outcome of a sync: Backend.RecordMirrorSync.
+	recordSync func(ctx context.Context, repo proto.Repository, syncErr error) error
+
+	// recordTimeout bounds recording one outcome. The record is made
+	// outside the sync's deadline and survives shutdown, so without a
+	// bound of its own a hung database would pin the worker and keep
+	// Cron.Shutdown waiting for it.
+	recordTimeout time.Duration
+
+	// slowMu guards slow, the IDs of the mirrors whose last sync ran out
+	// of time. Run starts them after the others, so the few mirrors that
+	// stall for the whole timeout do not take workers from the many that
+	// are quick while they wait.
+	slowMu sync.Mutex
+	slow   map[int64]struct{}
 }
+
+// mirrorRecordTimeout is the default MirrorPull.recordTimeout.
+const mirrorRecordTimeout = 30 * time.Second
 
 // mirrorSyncTimeout is the default MirrorPull.timeout.
 const mirrorSyncTimeout = time.Hour
@@ -194,6 +215,9 @@ func NewMirrorPull(cfg *config.Config, be *backend.Backend, logger *log.Logger) 
 		timeout: mirrorSyncTimeout,
 		runGit:  backend.RunRemoteGit,
 		syncLFS: be.SyncRepoLFSObjects,
+
+		recordSync:    be.RecordMirrorSync,
+		recordTimeout: mirrorRecordTimeout,
 	}, nil
 }
 
@@ -225,13 +249,18 @@ func (m *MirrorPull) Run(ctx context.Context) {
 		return
 	}
 
+	var mirrors []proto.Repository
+	for _, repo := range repos {
+		if repo.IsMirror() {
+			mirrors = append(mirrors, repo)
+		}
+	}
+	m.deprioritiseSlow(mirrors)
+
 	logger.Debug("updating mirror repos")
 	var g errgroup.Group
 	g.SetLimit(m.workerLimit())
-	for _, repo := range repos {
-		if !repo.IsMirror() {
-			continue
-		}
+	for _, repo := range mirrors {
 		// Go waits for a free slot, so the server may have begun to stop
 		// in the meantime.
 		if ctx.Err() != nil {
@@ -243,6 +272,45 @@ func (m *MirrorPull) Run(ctx context.Context) {
 		})
 	}
 	_ = g.Wait()
+}
+
+// deprioritiseSlow moves the mirrors whose last sync ran out of time behind
+// the others, keeping the order within each group.
+func (m *MirrorPull) deprioritiseSlow(mirrors []proto.Repository) {
+	m.slowMu.Lock()
+	defer m.slowMu.Unlock()
+	if len(m.slow) == 0 {
+		return
+	}
+	isSlow := func(r proto.Repository) bool {
+		_, ok := m.slow[r.ID()]
+		return ok
+	}
+	slices.SortStableFunc(mirrors, func(a, b proto.Repository) int {
+		switch sa, sb := isSlow(a), isSlow(b); {
+		case sa == sb:
+			return 0
+		case sa:
+			return 1
+		default:
+			return -1
+		}
+	})
+}
+
+// noteSyncTime remembers whether the sync of the mirror id ran out of time,
+// for the next run to order by.
+func (m *MirrorPull) noteSyncTime(id int64, timedOut bool) {
+	m.slowMu.Lock()
+	defer m.slowMu.Unlock()
+	if !timedOut {
+		delete(m.slow, id)
+		return
+	}
+	if m.slow == nil {
+		m.slow = map[int64]struct{}{}
+	}
+	m.slow[id] = struct{}{}
 }
 
 // workerLimit returns how many mirrors a run syncs at once: workers, or
@@ -274,7 +342,9 @@ func (m *MirrorPull) syncMirrorWorker(ctx context.Context, repo proto.Repository
 	if errors.Is(err, errNotMirror) || errors.Is(err, errReplaced) || ctx.Err() != nil {
 		return
 	}
-	if rerr := m.be.RecordMirrorSync(context.WithoutCancel(ctx), repo, err); rerr != nil {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.recordTimeout)
+	defer cancel()
+	if rerr := m.recordSync(rctx, repo, err); rerr != nil {
 		logger.Warn("failed to record the mirror sync", "repo", name, "err", rerr)
 	}
 }
@@ -314,8 +384,11 @@ func (m *MirrorPull) syncMirrorRepo(jobCtx context.Context, listed proto.Reposit
 	defer cancel()
 	defer func() {
 		if outOfTime(ctx, jobCtx, err) {
+			m.noteSyncTime(listed.ID(), true)
 			logger.Warn("mirror sync stopped, it ran out of time", "repo", name, "timeout", m.timeout)
 			err = fmt.Errorf("the sync ran out of time after %v", m.timeout)
+		} else if err == nil {
+			m.noteSyncTime(listed.ID(), false)
 		}
 	}()
 

@@ -864,6 +864,96 @@ func TestSyncMirrorWorkerAfterStop(t *testing.T) {
 	}
 }
 
+// A hung database must not pin the worker: recording the outcome gives up
+// after recordTimeout, even though the server is not stopping.
+func TestSyncMirrorWorkerRecordTimesOut(t *testing.T) {
+	t.Parallel()
+	ctx, cfg, be := newMirrorJobContext(t)
+	admin, err := be.User(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.CreateRepository(ctx, "m", admin, proto.RepositoryOptions{Mirror: true}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cfg.DataPath, "repos", "m.git")
+	runGit(t, dir, "config", "remote.origin.url", "ssh://upstream.example/m")
+	var logs syncBuffer
+	m := newTestMirrorPull(t, cfg, be, &logs)
+	m.runGit = func(context.Context, string, []string, ...string) error { return nil }
+	m.recordTimeout = 50 * time.Millisecond
+	m.recordSync = func(ctx context.Context, _ proto.Repository, _ error) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	repo, err := be.Repository(ctx, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		m.syncMirrorWorker(ctx, repo)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the worker is stuck recording the sync")
+	}
+	if !strings.Contains(logs.String(), "failed to record") {
+		t.Errorf("record failure not logged: %q", logs.String())
+	}
+}
+
+// A mirror whose last sync ran out of time starts after the others, until a
+// sync of it succeeds.
+func TestMirrorPullDeprioritisesSlowMirrors(t *testing.T) {
+	t.Parallel()
+	ctx, cfg, be := newMirrorJobContext(t)
+	if reason := be.ImportsDisabledReason(context.Background()); reason != "" {
+		t.Skipf("mirror syncs are disabled here: %s", reason)
+	}
+	admin, err := be.User(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newTestMirrorPull(t, cfg, be, io.Discard)
+	m.workers = 1
+	m.recordSync = func(context.Context, proto.Repository, error) error { return nil }
+
+	dirs := map[string]string{}
+	for _, name := range []string{"a-slow", "b", "c"} {
+		r, err := be.CreateRepository(ctx, name, admin, proto.RepositoryOptions{Mirror: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(cfg.DataPath, "repos", name+".git")
+		runGit(t, dir, "config", "remote.origin.url", "ssh://upstream.example/"+name)
+		dirs[dir] = name
+		if name == "a-slow" {
+			m.noteSyncTime(r.ID(), true)
+		}
+	}
+
+	var order []string
+	m.runGit = func(_ context.Context, dir string, _ []string, _ ...string) error {
+		order = append(order, dirs[dir])
+		return nil
+	}
+	m.Run(ctx)
+
+	if len(order) != 3 || order[2] != "a-slow" {
+		t.Errorf("sync order %v, want a-slow last", order)
+	}
+
+	order = nil
+	m.Run(ctx)
+	if len(order) != 3 || order[0] != "a-slow" {
+		t.Errorf("sync order after a good sync %v, want a-slow back in listing order", order)
+	}
+}
+
 // syncBuffer is a bytes.Buffer safe for concurrent use.
 type syncBuffer struct {
 	mu  sync.Mutex
