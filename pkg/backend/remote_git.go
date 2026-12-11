@@ -72,10 +72,73 @@ func RunRemoteGitLimited(ctx context.Context, dir string, env []string, watch st
 		go watchSize(ctx, watch, limit, func() { cancel(ErrRemoteTooLarge) })
 	}
 	err := runRemoteGit(ctx, dir, env, args...)
+	if err != nil && dir != "" {
+		removeStaleTempPacks(dir, time.Now().Add(-staleTempPackAge))
+	}
 	if err != nil && errors.Is(context.Cause(ctx), ErrRemoteTooLarge) {
 		return fmt.Errorf("%w (%d bytes): %w", ErrRemoteTooLarge, limit, err)
 	}
 	return err
+}
+
+// staleTempPackAge is how long a temporary pack file must have gone
+// unwritten before a failed git command in a repository removes it.
+//
+// A fetch that was stopped, by a timeout, by the size limit or by a kill after
+// SIGTERM was ignored, leaves the pack it was receiving behind as
+// objects/pack/tmp_pack_*, and nothing else ever removes it. Another git may
+// be writing into the same repository (a push to it, or an overlapping
+// sync), and its files are never idle for long, since git gives up on a
+// remote that stops sending; so only files that have been quiet this long
+// are taken as left behind. What a stop leaves younger than that goes with
+// the next failed command in the repository.
+const staleTempPackAge = 2 * time.Minute
+
+// removeStaleTempPacks removes what a git that was stopped leaves in the
+// repository at dir: temporary pack files in objects/pack, and quarantine
+// directories (objects/incoming-*) with them, when they have not been
+// modified since cutoff. Nothing here is fatal, so errors are ignored.
+func removeStaleTempPacks(dir string, cutoff time.Time) {
+	objects := filepath.Join(dir, "objects")
+	packs, _ := os.ReadDir(filepath.Join(objects, "pack"))
+	for _, e := range packs {
+		name := e.Name()
+		temp := strings.HasPrefix(name, "tmp_pack_") || strings.HasPrefix(name, "tmp_idx_") || strings.HasPrefix(name, "tmp_rev_")
+		if e.IsDir() || !temp {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			os.Remove(filepath.Join(objects, "pack", name)) //nolint:errcheck
+		}
+	}
+	incoming, _ := filepath.Glob(filepath.Join(objects, "incoming-*"))
+	for _, d := range incoming {
+		if newestModTime(d).Before(cutoff) {
+			os.RemoveAll(d) //nolint:errcheck
+		}
+	}
+}
+
+// newestModTime returns the latest modification time of the files under dir,
+// or of dir itself when it holds none: a directory's own time moves whenever
+// something is created in it, which is not a sign that anything is writing.
+func newestModTime(dir string) time.Time {
+	var newest time.Time
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	if newest.IsZero() {
+		if info, err := os.Stat(dir); err == nil {
+			return info.ModTime()
+		}
+	}
+	return newest
 }
 
 // watchSize calls exceeded once the files under dir add up to more than
