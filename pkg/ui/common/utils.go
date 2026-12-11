@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/soft-serve/pkg/proto"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/charmbracelet/x/ansi"
@@ -64,6 +65,18 @@ func VisibilityMarker(private bool) string {
 		return "🔒"
 	}
 	return "🌐"
+}
+
+// IsLayoutNeutralMsg reports whether msg can never change the size a screen
+// gives its parts: a spinner tick or a mouse move or wheel turn only redraws.
+// Sizing the footer and every page costs a render of the help and the
+// repository header, so the screens skip it for these messages.
+func IsLayoutNeutralMsg(msg tea.Msg) bool {
+	switch msg.(type) {
+	case spinner.TickMsg, tea.MouseMotionMsg, tea.MouseWheelMsg:
+		return true
+	}
+	return false
 }
 
 // IsInputMsg reports whether msg is user input: a key, mouse or paste event.

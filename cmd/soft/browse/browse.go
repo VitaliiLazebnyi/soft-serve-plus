@@ -220,8 +220,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.model.Update(msg))
 	}
 
-	// This fixes determining the height margin of the footer.
-	m.SetSize(m.width, m.height)
+	// This fixes determining the height margin of the footer. A message that
+	// cannot change the layout, such as a spinner tick, skips it.
+	if !common.IsLayoutNeutralMsg(msg) {
+		m.SetSize(m.width, m.height)
+	}
 
 	return m, tea.Batch(cmds...)
 }
