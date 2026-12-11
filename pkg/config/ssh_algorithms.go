@@ -36,9 +36,9 @@ func DefaultSSHMACs() []string {
 // DefaultSSHPublicKeyAuthAlgorithms returns the signature algorithms the
 // SSH server accepts for client public key authentication when
 // ssh.public_key_auth_algorithms is empty: every algorithm x/crypto
-// considers secure. This leaves out the SHA-1 based ssh-rsa and ssh-dss
-// signatures that x/crypto still accepts by default. RSA keys keep working
-// through rsa-sha2-256 and rsa-sha2-512.
+// considers secure. This leaves out the SHA-1 based ssh-rsa signatures that
+// x/crypto still accepts by default. RSA keys keep working through
+// rsa-sha2-256 and rsa-sha2-512.
 func DefaultSSHPublicKeyAuthAlgorithms() []string {
 	return slices.Clone(ssh.SupportedAlgorithms().PublicKeyAuths)
 }
@@ -54,6 +54,11 @@ func (c *SSHConfig) AcceptedPublicKeyAuthAlgorithms() []string {
 	return slices.Clone(c.PublicKeyAuthAlgorithms)
 }
 
+// removedAlgoDSS is the DSA signature algorithm, which golang.org/x/crypto
+// no longer implements. A list that still names it gets its own error, so the
+// admin learns why rather than reading it as a typo.
+const removedAlgoDSS = "ssh-dss"
+
 // validateAlgorithms trims ssh.public_key_auth_algorithms, drops blank
 // entries so an unset environment variable does not read as one empty name,
 // and rejects names x/crypto does not implement. x/crypto silently ignores
@@ -68,6 +73,10 @@ func (c *SSHConfig) validateAlgorithms() error {
 		n = strings.TrimSpace(n)
 		if n == "" {
 			continue
+		}
+		if n == removedAlgoDSS {
+			return fmt.Errorf("ssh.public_key_auth_algorithms: %q is no longer supported: "+
+				"golang.org/x/crypto removed DSA keys; remove it from the list", n)
 		}
 		if !slices.Contains(known, n) {
 			return fmt.Errorf("ssh.public_key_auth_algorithms: unknown algorithm %q; valid values are %s",

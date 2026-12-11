@@ -82,7 +82,7 @@ A [Docker image][docker] is available as `ghcr.io/vitaliilazebnyi/soft-serve-plu
 
 [docker]: https://github.com/VitaliiLazebnyi/soft-serve-plus/blob/main/docker.md
 
-Or build it from source (Go 1.27.4 or later is required):
+Or build it from source (Go 1.27.5 or later is required):
 
 ```bash
 git clone https://github.com/VitaliiLazebnyi/soft-serve-plus.git
@@ -294,13 +294,15 @@ ssh:
   # The signature algorithms the SSH server accepts for client public key
   # authentication. When empty, the server accepts every algorithm
   # golang.org/x/crypto/ssh considers secure, which leaves out the SHA-1 based
-  # ssh-rsa and ssh-dss. (The key exchanges, ciphers and MACs are always the
-  # ones x/crypto considers secure, without hmac-sha1.) RSA keys still work through rsa-sha2-256 and
-  # rsa-sha2-512, which OpenSSH 7.2 and later use. Names x/crypto does not
-  # implement are rejected at startup. A list replaces the default, so to let
-  # an old client that only signs with ssh-rsa authenticate, copy the default
-  # list and append it. Builds with Go 1.27 or later also accept ssh-mldsa-44,
-  # ssh-mldsa-65 and ssh-mldsa-87 by default; add those too to keep them:
+  # ssh-rsa signature. (The key exchanges, ciphers and MACs are always the ones
+  # x/crypto considers secure, without hmac-sha1.) RSA keys still work through
+  # rsa-sha2-256 and rsa-sha2-512, which OpenSSH 7.2 and later use. DSA keys
+  # (ssh-dss) are not supported. Names x/crypto does not implement are
+  # rejected at startup. A list replaces the default, so to let an old client
+  # that only signs with ssh-rsa authenticate, copy the default list and
+  # append it. Builds with Go 1.27 or later also accept ssh-mldsa-44,
+  # ssh-mldsa-65, ssh-mldsa-87 and the hybrid ssh-mldsa44-ed25519 by default;
+  # add those too to keep them:
   #   public_key_auth_algorithms:
   #     - "ssh-ed25519"
   #     - "sk-ssh-ed25519@openssh.com"
@@ -631,16 +633,19 @@ considers secure, minus `hmac-sha1`. With the current x/crypto that is:
 - public key authentication: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `rsa-sha2-256`, `rsa-sha2-512`
 
 Builds with Go 1.27 or later also accept the ML-DSA keys `ssh-mldsa-44`,
-`ssh-mldsa-65` and `ssh-mldsa-87` for public key authentication.
+`ssh-mldsa-65` and `ssh-mldsa-87`, and the hybrid ML-DSA/Ed25519 key
+`ssh-mldsa44-ed25519`, for public key authentication.
 
 Earlier versions offered x/crypto's defaults, which also include the SHA-1
 based `diffie-hellman-group14-sha1`, `hmac-sha1` and `hmac-sha1-96`, and
 accepted SHA-1 `ssh-rsa` and `ssh-dss` signatures for public key
 authentication. RSA keys still work: clients sign with `rsa-sha2-256` or
 `rsa-sha2-512`, as OpenSSH has done since 7.2 (and OpenSSH 8.8 itself
-refuses `ssh-rsa`). DSA keys can no longer authenticate. The key
-exchanges, ciphers and MACs are fixed. The signature algorithms accepted for
-public key authentication can be set with `ssh.public_key_auth_algorithms`
+refuses `ssh-rsa`). DSA keys can no longer authenticate. A config that still
+lists `ssh-dss` in `ssh.public_key_auth_algorithms` now stops the server at
+startup with an error saying so: remove it from the list. The key exchanges,
+ciphers and MACs are fixed. The signature algorithms accepted for public key
+authentication can be set with `ssh.public_key_auth_algorithms`
 (or `SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS`). That list replaces the
 default rather than adding to it, and a name x/crypto does not implement
 stops the server at startup.
@@ -689,9 +694,9 @@ ssh:
     - "ssh-rsa" # legacy, appended
 ```
 
-Add the `ssh-mldsa-*` names from the note above to the
-`public_key_auth_algorithms` list if your build accepts them and you want to
-keep them.
+Add the `ssh-mldsa-*` and `ssh-mldsa44-ed25519` names from the note above to
+the `public_key_auth_algorithms` list if your build accepts them and you want
+to keep them.
 
 #### Database Configuration
 
@@ -917,7 +922,7 @@ Available Commands:
   anon-access   Set or get the default access level for anonymous users
 
 Flags:
-  -h, --help   help for settings
+  -h, --help[=true|false]   help for settings
 
 Use "ssh -p 23231 localhost settings [command] --help" for more information about a command.
 ```
@@ -1190,7 +1195,7 @@ Available Commands:
   webhook      Manage repository webhooks
 
 Flags:
-  -h, --help   help for repo
+  -h, --help[=true|false]   help for repo
 
 Use "ssh -p 23231 localhost repo [command] --help" for more information about a command.
 ```
@@ -1478,7 +1483,7 @@ Available Commands:
   update      Update a repository webhook
 
 Flags:
-  -h, --help   help for webhook
+  -h, --help[=true|false]   help for webhook
 ```
 
 Every attempt to send an event is recorded as a delivery, which `repo webhook

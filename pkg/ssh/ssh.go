@@ -187,7 +187,7 @@ func newServer(cfg *config.Config, dbx *db.DB, st store.Store, be *backend.Backe
 // algorithms accepted for public key authentication to those in the config,
 // which default to the secure ones too. Without them x/crypto falls back to
 // its own defaults, which still include SHA-1 key exchange and MACs and
-// accept ssh-rsa and ssh-dss signatures. The SSH server adds the host keys
+// accept ssh-rsa signatures. The SSH server adds the host keys
 // and authentication callbacks on top of this.
 func serverConfig(cfg *config.Config, logger *log.Logger) *gossh.ServerConfig {
 	sc := &gossh.ServerConfig{

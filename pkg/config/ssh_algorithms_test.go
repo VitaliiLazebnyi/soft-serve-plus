@@ -77,19 +77,19 @@ func TestParseSSHAlgorithms(t *testing.T) {
 		t.Fatalf("cfg.SSH.AcceptedPublicKeyAuthAlgorithms() = %v, want %v", got, want)
 	}
 
-	t.Setenv("SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS", "rsa-sha2-512, ssh-dss")
+	t.Setenv("SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS", "rsa-sha2-512, ssh-rsa")
 	cfg = DefaultConfig()
 	cfg.DataPath = dir
 	if err := parseEnv(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := cfg.SSH.AcceptedPublicKeyAuthAlgorithms(), ([]string{"rsa-sha2-512", "ssh-dss"}); !reflect.DeepEqual(got, want) {
+	if got, want := cfg.SSH.AcceptedPublicKeyAuthAlgorithms(), ([]string{"rsa-sha2-512", "ssh-rsa"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("cfg.SSH.AcceptedPublicKeyAuthAlgorithms() = %v, want %v", got, want)
 	}
 
 	// Hooks re-read the config from the environment.
-	if !slices.Contains(cfg.Environ(), "SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS=rsa-sha2-512,ssh-dss") {
-		t.Fatal("not true: slices.Contains(cfg.Environ(), \"SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS=rsa-sha2-512,ssh-dss\")")
+	if !slices.Contains(cfg.Environ(), "SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS=rsa-sha2-512,ssh-rsa") {
+		t.Fatal("not true: slices.Contains(cfg.Environ(), \"SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS=rsa-sha2-512,ssh-rsa\")")
 	}
 
 	// An empty variable, as Environ writes for an unset list, keeps the
@@ -105,6 +105,19 @@ func TestParseSSHAlgorithms(t *testing.T) {
 	}
 	if got, want := cfg.SSH.AcceptedPublicKeyAuthAlgorithms(), DefaultSSHPublicKeyAuthAlgorithms(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("cfg.SSH.AcceptedPublicKeyAuthAlgorithms() = %v, want %v", got, want)
+	}
+}
+
+func TestValidateRejectsRemovedDSSAlgorithm(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.SSH.PublicKeyAuthAlgorithms = []string{"ssh-ed25519", "ssh-dss"}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("Validate accepted ssh-dss, which x/crypto no longer implements")
+	}
+	if !strings.Contains(err.Error(), `"ssh-dss" is no longer supported`) {
+		t.Errorf("unclear error %q", err)
 	}
 }
 
@@ -267,6 +280,7 @@ func checkRSANote(t *testing.T, doc string) {
 // when built with Go 1.27 or later. The docs list them separately.
 func withoutMLDSA(algos []string) []string {
 	return slices.DeleteFunc(algos, func(a string) bool {
-		return a == ssh.KeyAlgoMLDSA44 || a == ssh.KeyAlgoMLDSA65 || a == ssh.KeyAlgoMLDSA87
+		return a == ssh.KeyAlgoMLDSA44 || a == ssh.KeyAlgoMLDSA65 || a == ssh.KeyAlgoMLDSA87 ||
+			a == ssh.KeyAlgoMLDSA44Ed25519
 	})
 }
