@@ -1,0 +1,184 @@
+package jobs
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// slowGitRemote serves the repository at src over git:// through a proxy that
+// hands the pack to the client in pieces of piece bytes, one every delay, as a
+// remote on a slow link would. The pack arrives in sideband packets of up to
+// 64 KB, which git waits for whole, so the proxy cuts them into small ones;
+// everything else passes at once. It returns the URL.
+func slowGitRemote(t *testing.T, src string, piece int, delay time.Duration) string {
+	t.Helper()
+	// git daemon wants a port; take a free one.
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemonAddr := ln.Addr().String()
+	ln.Close() //nolint:errcheck
+	_, port, _ := net.SplitHostPort(daemonAddr)
+
+	daemon := exec.CommandContext(t.Context(), "git", "daemon", "--reuseaddr", "--listen=127.0.0.1", "--port="+port,
+		"--export-all", "--base-path="+filepath.Dir(src))
+	daemon.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	if err := daemon.Start(); err != nil {
+		t.Skipf("git daemon is not available: %v", err)
+	}
+	t.Cleanup(func() { _ = daemon.Wait() })
+
+	proxy, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { proxy.Close() }) //nolint:errcheck
+	go func() {
+		for {
+			c, err := proxy.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close() //nolint:errcheck
+				var up net.Conn
+				for range 100 { // the daemon may still be starting
+					if up, err = (&net.Dialer{}).DialContext(t.Context(), "tcp", daemonAddr); err == nil {
+						break
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				if err != nil {
+					return
+				}
+				defer up.Close()  //nolint:errcheck
+				go io.Copy(up, c) //nolint:errcheck
+				relayPackets(c, bufio.NewReader(up), piece, delay)
+			}()
+		}
+	}()
+	return "git://" + proxy.Addr().String() + "/" + filepath.Base(src)
+}
+
+// newSlowSource makes a repository holding about size bytes that do not
+// compress.
+func newSlowSource(t *testing.T, size int) string {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "src")
+	runGit(t, "", "init", "-q", "-b", "main", src)
+	data := make([]byte, size)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "blob"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, src, "add", "blob")
+	runGit(t, src, "commit", "-q", "-m", "x")
+	return src
+}
+
+// The stall watcher is driven by a real git here, not by a fake that writes
+// files: a remote that sends a few bytes a second leaves the pack growing at
+// every sample, so only the rate stops it, long before the sync's timeout.
+func TestFetchMirrorRealGitTrickle(t *testing.T) {
+	t.Parallel()
+	_, cfg, be := newMirrorJobContext(t)
+	m := newTestMirrorPull(t, cfg, be, io.Discard)
+	m.stallTimeout = time.Second
+
+	src := newSlowSource(t, 1<<20)
+	url := slowGitRemote(t, src, 8, 20*time.Millisecond)
+	r := newRepoWithRemotes(t, map[string]string{"origin": url})
+	// Receive into a pack file, as a fetch of more than a few objects does.
+	runGit(t, r.Path, "config", "transfer.unpackLimit", "1")
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	start := time.Now()
+	err := m.fetchMirror(ctx, "m", r.Path, []string{"origin"}, nil)
+	if !errors.Is(err, errFetchStalled) {
+		t.Fatalf("fetch from a trickling remote: err = %v, want errFetchStalled", err)
+	}
+	if !strings.Contains(err.Error(), "below") {
+		t.Errorf("err = %v, want the rate to be what stopped it", err)
+	}
+	if time.Since(start) > 30*time.Second {
+		t.Errorf("stopped after %v", time.Since(start))
+	}
+}
+
+// A real git that receives a pack at a fair rate, slower than it could and
+// for longer than the stall timeout, is left to finish.
+func TestFetchMirrorRealGitSlow(t *testing.T) {
+	t.Parallel()
+	_, cfg, be := newMirrorJobContext(t)
+	m := newTestMirrorPull(t, cfg, be, io.Discard)
+	m.stallTimeout = time.Second
+
+	src := newSlowSource(t, 150<<10)
+	// About 50 KB a second: slow, but far above the minimum rate.
+	url := slowGitRemote(t, src, 256, 5*time.Millisecond)
+	r := newRepoWithRemotes(t, map[string]string{"origin": url})
+	// Receive into a pack file, as a fetch of more than a few objects does.
+	runGit(t, r.Path, "config", "transfer.unpackLimit", "1")
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := m.fetchMirror(ctx, "m", r.Path, []string{"origin"}, nil); err != nil {
+		t.Fatalf("fetch from a slow remote: %v", err)
+	}
+}
+
+// relayPackets copies the pkt-lines in from to w. The payload of a packet on
+// sideband 1 (pack data) goes out in packets of at most piece bytes, with
+// delay before each.
+func relayPackets(w io.Writer, in *bufio.Reader, piece int, delay time.Duration) {
+	var head [4]byte
+	for {
+		if _, err := io.ReadFull(in, head[:]); err != nil {
+			return
+		}
+		n, err := strconv.ParseUint(string(head[:]), 16, 16)
+		if err != nil {
+			return
+		}
+		if n < 4 { // flush, delimiter, end of response
+			if _, err := w.Write(head[:]); err != nil {
+				return
+			}
+			continue
+		}
+		payload := make([]byte, n-4)
+		if _, err := io.ReadFull(in, payload); err != nil {
+			return
+		}
+		if len(payload) < 2 || payload[0] != 1 {
+			if _, err := w.Write(append(head[:], payload...)); err != nil {
+				return
+			}
+			continue
+		}
+		for data := payload[1:]; len(data) > 0; {
+			k := min(piece, len(data))
+			time.Sleep(delay)
+			if _, err := fmt.Fprintf(w, "%04x\x01%s", k+5, data[:k]); err != nil {
+				return
+			}
+			data = data[k:]
+		}
+	}
+}
