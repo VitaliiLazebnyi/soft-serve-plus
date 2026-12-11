@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -181,5 +182,42 @@ func TestConfigSetWhileReading(t *testing.T) {
 	wg.Wait()
 	if got, _, err := r.ConfigGet("lfs.url"); err != nil || got != "https://example.com/lfs" {
 		t.Fatalf("lfs.url = %q, %v", got, err)
+	}
+}
+
+// TestConfigNonBare checks that the config of a non-bare repository is its
+// .git/config, the file git itself reads, and not a config file in the
+// working tree.
+func TestConfigNonBare(t *testing.T) {
+	t.Parallel()
+	r, err := Init(t.Context(), filepath.Join(t.TempDir(), "repo"), false)
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	if r.IsBare {
+		t.Fatal("Init with bare = false returned a bare repository")
+	}
+	if err := r.ConfigSet("lfs.url", "https://example.com/repo.git"); err != nil {
+		t.Fatalf("ConfigSet: %v", err)
+	}
+
+	gitConfig, err := os.ReadFile(filepath.Join(r.Path, ".git", "config"))
+	if err != nil {
+		t.Fatalf("reading .git/config: %v", err)
+	}
+	if !strings.Contains(string(gitConfig), "url = https://example.com/repo.git") {
+		t.Errorf(".git/config after ConfigSet = %q, want the lfs.url value", gitConfig)
+	}
+	if _, err := os.Stat(filepath.Join(r.Path, "config")); !os.IsNotExist(err) {
+		t.Errorf("config in the working tree: stat error %v, want it absent", err)
+	}
+	if got, ok, err := r.ConfigGet("lfs.url"); err != nil || !ok || got != "https://example.com/repo.git" {
+		t.Errorf("ConfigGet = %q, %v, %v", got, ok, err)
+	}
+	if err := r.ConfigUnset("lfs.url"); err != nil {
+		t.Fatalf("ConfigUnset: %v", err)
+	}
+	if _, ok, err := r.ConfigGet("lfs.url"); ok || err != nil {
+		t.Errorf("after ConfigUnset: set %v, %v", ok, err)
 	}
 }
