@@ -178,6 +178,7 @@ func TestGitConnectRetry(t *testing.T) {
 		{"ssh connect times out on Linux", `if [ "$(wc -l < "$RUNS")" -lt 2 ]; then echo "ssh: connect to host 127.0.0.1 port 1: Connection timed out" >&2; exit 128; fi; echo fetched`, "git fetch\nstdout fetched\n", true, 2},
 		{"ssh connect refused", `echo "ssh: connect to host 127.0.0.1 port 1: Connection refused" >&2; exit 128`, "! git fetch\n", true, 1},
 		{"server's message quoting ssh", `echo "remote: ssh: connect to host 127.0.0.1 port 1: Operation timed out" >&2; exit 128`, "! git fetch\n", true, 1},
+		{"daemon connect fails with CRLF", `if [ "$(wc -l < "$RUNS")" -lt 2 ]; then printf 'fatal: unable to connect to 127.0.0.1:\r\n' >&2; exit 128; fi; echo cloned`, "git clone x\nstdout cloned\n", true, 2},
 		{"connect always fails", refused, "! git clone x\n", true, connectAttempts},
 		{"other failure", `echo "fatal: repository not found" >&2; exit 128`, "! git clone x\n", true, 1},
 		// Only git's own fatal line counts.
