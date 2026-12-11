@@ -511,7 +511,32 @@ func createByPush(r *gitRequest) (proto.Repository, error) {
 		return nil, err
 	}
 	createRepoCounter.Inc()
+	r.hintObjectFormat()
 	return created, nil
+}
+
+// hintObjectFormat tells the client, on the session's stderr, which hash
+// algorithm the repository a push just created has. The server cannot learn
+// the client's algorithm before it creates the repository: receive-pack is
+// not spoken in protocol v2, so the client sends no object-format, and it
+// compares the algorithm itself against the advertisement and hangs up with
+// git's generic "does not support this repository's hash algorithm". By
+// then the session is over, so a message sent after the failure never
+// reaches the client; it has to go out before git runs. The repository got
+// the server's default, so the way out is to create it first in the
+// client's format.
+func (r *gitRequest) hintObjectFormat() {
+	format := r.cfg.DefaultObjectFormat
+	if format == "" {
+		format = config.ObjectFormatSHA1
+	}
+	other := config.ObjectFormatSHA256
+	if format == other {
+		other = config.ObjectFormatSHA1
+	}
+	_, _ = fmt.Fprintf(r.scmd.Stderr, "hint: creating %s by push as a %s repository, the server default. "+
+		"If your repository is %s, create it first with: repo create %s --object-format %s\n",
+		r.name, format, other, r.name, other)
 }
 
 // removePushCreated removes created, the repository a push created, after

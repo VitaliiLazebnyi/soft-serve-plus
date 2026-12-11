@@ -1324,7 +1324,9 @@ A repository created without `--object-format`, by push-to-create or by
 server the format of a repository it is about to push before the server
 creates it, so push-to-create only works from a repository of the default
 format; create a repository of the other format with `repo create
---object-format` first. An imported or mirrored repository keeps the format of
+--object-format` first. A push over SSH that creates a repository prints a
+hint saying which format it got and how to create it in the other one. Over
+HTTP git hangs up before the server can say anything, so there is no hint. An imported or mirrored repository keeps the format of
 its source.
 
 A push between repositories of different formats fails: git reports that the
