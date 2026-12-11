@@ -39,6 +39,9 @@ func parseTree(t *Tree, data []byte) ([]*TreeEntry, error) {
 		entry := new(TreeEntry)
 		entry.parent = t
 		step := 6
+		if l-pos < step {
+			return nil, fmt.Errorf("truncated tree entry %q", data[pos:])
+		}
 		switch string(data[pos : pos+step]) {
 		case "100644", "100664":
 			entry.mode = EntryBlob
@@ -61,6 +64,9 @@ func parseTree(t *Tree, data []byte) ([]*TreeEntry, error) {
 			return nil, fmt.Errorf("unknown type: %v", string(data[pos:pos+step]))
 		}
 		pos += step + 6 // Skip string type of entry type.
+		if pos > l {
+			return nil, fmt.Errorf("truncated tree entry %q", data[pos-step-6:])
+		}
 
 		step = bytes.IndexByte(data[pos:], '\t')
 		if step < 0 {
@@ -71,12 +77,15 @@ func parseTree(t *Tree, data []byte) ([]*TreeEntry, error) {
 			return nil, err
 		}
 		entry.id = id
-		pos += step + 1 // Skip half of SHA1.
+		pos += step + 1 // Skip the object ID and the tab.
 
 		step = bytes.IndexByte(data[pos:], '\n')
+		if step < 0 {
+			return nil, fmt.Errorf("no newline after the entry name in %q", data[pos:])
+		}
 
 		// In case entry name is surrounded by double quotes(it happens only in git-shell).
-		if data[pos] == '"' {
+		if step >= 2 && data[pos] == '"' {
 			entry.name = string(UnescapeChars(data[pos+1 : pos+step-1]))
 		} else {
 			entry.name = string(data[pos : pos+step])
