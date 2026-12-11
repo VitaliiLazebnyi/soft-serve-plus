@@ -1607,12 +1607,14 @@ reusable, and `VACUUM FULL webhook_deliveries` returns it to the system.
 
 A repository can have at most 20 webhooks.
 
-An event whose request fails with a connection error or a 5xx status is sent
-again, at most twice more, 1 and 2 seconds later, and only while that is within
+An event whose request fails with a connection error, a 5xx status or a 429
+status is sent again, at most twice more, 1 and 2 seconds later, and only while that is within
 10 seconds of the first attempt: a receiver that does not answer is not retried
 after its timeout. Each attempt is its own delivery, and they all carry the
-same `X-SoftServe-Delivery` GUID. A 4xx is not retried, and neither is a
-redelivery.
+same `X-SoftServe-Delivery` GUID. Nothing else is retried: not another 4xx,
+not a request that got a 2xx status even if its response then broke, not an
+address the server refuses to connect to, an invalid URL, or a TLS certificate
+that does not verify, and not a redelivery.
 
 The server sends every event in the background, push and branch/tag events
 included: a push does not wait for the receivers. A push's events are sent

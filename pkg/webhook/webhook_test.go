@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -2483,5 +2485,124 @@ func TestRedeliverDoesNotRetry(t *testing.T) {
 	}
 	if rec.calls != 1 {
 		t.Fatalf("rec.calls = %v, want %v", rec.calls, 1)
+	}
+}
+
+// roundTripFunc is an http.RoundTripper that is a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// failingBody reads as an error, as a connection cut mid-response does.
+type failingBody struct{}
+
+func (failingBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+func (failingBody) Close() error             { return nil }
+
+// deliveriesWithTransport delivers one event through a client that uses rt and
+// returns how many times rt was called and how many deliveries were recorded.
+func deliveriesWithTransport(t *testing.T, rt roundTripFunc) (calls, recorded int) {
+	t.Helper()
+	e := newTestEnv(t)
+	e.useRetries()
+	var n atomic.Int32
+	e.s.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		n.Add(1)
+		return rt(r)
+	})}
+	w := e.newWebhook(t, "http://hook.example/x", "", ContentTypeJSON, EventPush)
+	if err := e.s.Deliver(e.ctx, []models.Webhook{w}, samplePayloadFor(e)); err != nil {
+		t.Fatal(err)
+	}
+	return int(n.Load()), len(e.deliveries(t, w.ID))
+}
+
+// A 429 asks the sender to come back later, so it is retried.
+func TestDeliverRetriesTooManyRequests(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.useHTTPClient(t)
+	e.useRetries()
+	f := &flakyReceiver{statuses: []int{http.StatusTooManyRequests, http.StatusOK}}
+	srv := newTestServer(t, f)
+	w := e.newWebhook(t, srv.URL, "", ContentTypeJSON, EventPush)
+
+	if err := e.s.Deliver(e.ctx, []models.Webhook{w}, samplePayloadFor(e)); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(e.deliveries(t, w.ID)); got != 2 {
+		t.Fatalf("len(deliveries) = %v, want %v", got, 2)
+	}
+}
+
+// A destination the SSRF check refuses is refused the same way every time:
+// one attempt, one delivery.
+func TestDeliverDoesNotRetrySSRFRefusal(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.useRetries()
+	e.s.client = ssrf.NewSecureClient()
+	w := e.newWebhook(t, "http://127.0.0.1:1/", "", ContentTypeJSON, EventPush)
+
+	if err := e.s.Deliver(e.ctx, []models.Webhook{w}, samplePayloadFor(e)); err != nil {
+		t.Fatal(err)
+	}
+	ds := e.deliveries(t, w.ID)
+	if len(ds) != 1 {
+		t.Fatalf("len(deliveries) = %v, want %v", len(ds), 1)
+	}
+}
+
+// A receiver that answered 2xx has the event; a response that breaks
+// afterwards must not send it again.
+func TestDeliverDoesNotRetryBrokenBodyAfter2xx(t *testing.T) {
+	t.Parallel()
+	calls, recorded := deliveriesWithTransport(t, func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: failingBody{}, Request: r}, nil
+	})
+	if calls != 1 || recorded != 1 {
+		t.Fatalf("calls = %v, deliveries = %v, want 1 and 1", calls, recorded)
+	}
+}
+
+// A broken body after a 5xx is still a 5xx: retried.
+func TestDeliverRetriesBrokenBodyAfter5xx(t *testing.T) {
+	t.Parallel()
+	calls, _ := deliveriesWithTransport(t, func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}, Body: failingBody{}, Request: r}, nil
+	})
+	if calls != 3 {
+		t.Fatalf("calls = %v, want %v", calls, 3)
+	}
+}
+
+// A certificate that does not verify, an invalid URL and a refused
+// destination are permanent: one attempt each.
+func TestDeliverDoesNotRetryPermanentErrors(t *testing.T) {
+	t.Parallel()
+	for name, err := range map[string]error{
+		"unknown authority": x509.UnknownAuthorityError{},
+		"hostname":          x509.HostnameError{Host: "hook.example"},
+		"private ip":        ssrf.ErrPrivateIP,
+		"invalid scheme":    ssrf.ErrInvalidScheme,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			calls, recorded := deliveriesWithTransport(t, func(*http.Request) (*http.Response, error) { return nil, err })
+			if calls != 1 || recorded != 1 {
+				t.Fatalf("calls = %v, deliveries = %v, want 1 and 1", calls, recorded)
+			}
+		})
+	}
+}
+
+// A connection that is reset or refused may work next time.
+func TestDeliverRetriesConnectionReset(t *testing.T) {
+	t.Parallel()
+	calls, recorded := deliveriesWithTransport(t, func(*http.Request) (*http.Response, error) {
+		return nil, syscall.ECONNRESET
+	})
+	if calls != 3 || recorded != 3 {
+		t.Fatalf("calls = %v, deliveries = %v, want 3 and 3", calls, recorded)
 	}
 }
