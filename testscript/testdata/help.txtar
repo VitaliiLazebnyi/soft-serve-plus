@@ -39,6 +39,6 @@ Available Commands:
   user                 Manage users
 
 Flags:
-  -h, --help   help for this command
+  -h, --help[=true|false]   help for this command
 
 Use "ssh -p $SSH_PORT localhost [command] --help" for more information about a command.

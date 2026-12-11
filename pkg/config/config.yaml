@@ -92,7 +92,8 @@ ssh:
   # implement are rejected at startup. A list replaces the default, so to let
   # an old client that only signs with ssh-rsa authenticate, copy the default
   # list and append it. Builds with Go 1.27 or later also accept ssh-mldsa-44,
-  # ssh-mldsa-65 and ssh-mldsa-87 by default; add those too to keep them:
+  # ssh-mldsa-65, ssh-mldsa-87 and the hybrid ssh-mldsa44-ed25519 by default;
+  # add those too to keep them. ssh-dss is no longer supported:
   #   public_key_auth_algorithms:
   #     - "ssh-ed25519"
   #     - "sk-ssh-ed25519@openssh.com"

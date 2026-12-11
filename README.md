@@ -300,7 +300,8 @@ ssh:
   # implement are rejected at startup. A list replaces the default, so to let
   # an old client that only signs with ssh-rsa authenticate, copy the default
   # list and append it. Builds with Go 1.27 or later also accept ssh-mldsa-44,
-  # ssh-mldsa-65 and ssh-mldsa-87 by default; add those too to keep them:
+  # ssh-mldsa-65, ssh-mldsa-87 and the hybrid ssh-mldsa44-ed25519 by default;
+  # add those too to keep them. ssh-dss is no longer supported:
   #   public_key_auth_algorithms:
   #     - "ssh-ed25519"
   #     - "sk-ssh-ed25519@openssh.com"
@@ -631,7 +632,8 @@ considers secure, minus `hmac-sha1`. With the current x/crypto that is:
 - public key authentication: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `rsa-sha2-256`, `rsa-sha2-512`
 
 Builds with Go 1.27 or later also accept the ML-DSA keys `ssh-mldsa-44`,
-`ssh-mldsa-65` and `ssh-mldsa-87` for public key authentication.
+`ssh-mldsa-65` and `ssh-mldsa-87`, and the hybrid ML-DSA/Ed25519 key
+`ssh-mldsa44-ed25519`, for public key authentication.
 
 Earlier versions offered x/crypto's defaults, which also include the SHA-1
 based `diffie-hellman-group14-sha1`, `hmac-sha1` and `hmac-sha1-96`, and
@@ -689,7 +691,7 @@ ssh:
     - "ssh-rsa" # legacy, appended
 ```
 
-Add the `ssh-mldsa-*` names from the note above to the
+Add the `ssh-mldsa-*` and `ssh-mldsa44-ed25519` names from the note above to the
 `public_key_auth_algorithms` list if your build accepts them and you want to
 keep them.
 
