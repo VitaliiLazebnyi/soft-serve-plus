@@ -6,6 +6,8 @@ the root go.mod. It differs from upstream in SHA-256 repository support:
 
 - `SHA1`, the object ID type, holds a 20-byte SHA-1 or a 32-byte SHA-256 hash.
   `NewIDFromString` accepts 40 or 64 hex digits, `NewID` 20 or 32 bytes.
+  Both wrap `ErrIDLength` for any other length, so callers match it with
+  `errors.Is` rather than the message text.
 - `EmptyIDSHA256` is the 64-zero ID.
 - Tree and blame parsing read an ID of either length.
 - `InitOptions.ObjectFormat` passes `--object-format` to git init.

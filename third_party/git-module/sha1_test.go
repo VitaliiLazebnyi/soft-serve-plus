@@ -5,7 +5,6 @@
 package git
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -88,13 +87,13 @@ const sha256ID = "6f5a4e2b4f0b8d6e1e7a6c1f4f2c9d9b3b5b8f1c2d3e4f5a6b7c8d9e0f1a2b
 
 func TestNewID(t *testing.T) {
 	sha, err := NewID([]byte("000000"))
-	assert.Equal(t, errors.New("length must be 20 or 32"), err)
+	assert.ErrorIs(t, err, ErrIDLength)
 	assert.Nil(t, sha)
 }
 
 func TestNewIDFromString(t *testing.T) {
 	sha, err := NewIDFromString("000000")
-	assert.Equal(t, errors.New("length must be 40 or 64"), err)
+	assert.ErrorIs(t, err, ErrIDLength)
 	assert.Nil(t, sha)
 
 	sha, err = NewIDFromString(sha256ID)

@@ -207,8 +207,7 @@ func isParseError(err error) bool {
 	var hexErr hex.InvalidByteError
 	return errors.As(err, &timeErr) || errors.As(err, &numErr) ||
 		errors.As(err, &hexErr) || errors.Is(err, hex.ErrLength) ||
-		// git-module has no sentinel for this one (sha1.go).
-		err.Error() == "length must be 40 or 64"
+		errors.Is(err, git.ErrIDLength)
 }
 
 // logIDs runs git log for rev with opt, as git-module's Log does, and
