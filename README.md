@@ -116,6 +116,9 @@ To change the default data path use `SOFT_SERVE_DATA_PATH` environment variable.
 SOFT_SERVE_DATA_PATH=/var/lib/soft-serve soft serve
 ```
 
+At startup the server logs a warning for each `SOFT_SERVE_*` variable it does
+not read, such as a misspelt one, as it does for an unknown config file key.
+
 Soft Serve Plus creates the data directory with mode `0700` and the default
 `config.yaml` with mode `0600`, so other local users cannot read repositories,
 the database or secrets. A directory or config that already exists keeps its

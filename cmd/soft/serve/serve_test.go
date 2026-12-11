@@ -311,6 +311,7 @@ func TestWarnIgnoredSettings(t *testing.T) {
 	t.Setenv("SOFT_SERVE_DATA_PATH", dp)
 	t.Setenv("SOFT_SERVE_CONFIG_LOCATION", "")
 	t.Setenv("SOFT_SERVE_JOBS_LFS_SWEEP", "@daily")
+	t.Setenv("SOFT_SERVE_DEFAULT_OBJECT_FROMAT", "sha256")
 	if err := os.WriteFile(filepath.Join(dp, "config.yaml"), []byte("ssh:\n  max_sessions: 3\n  listen_adr: \":1\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -324,6 +325,7 @@ func TestWarnIgnoredSettings(t *testing.T) {
 	for _, want := range []string{
 		`ignoring unknown config key key=ssh.listen_adr line=3`,
 		`ignoring removed setting; delete it from the config file setting=ssh.max_sessions set_by="line 2"`,
+		`ignoring unknown environment variable variable=SOFT_SERVE_DEFAULT_OBJECT_FROMAT`,
 		`ignoring removed setting; unset the variable setting=jobs.lfs_sweep set_by=SOFT_SERVE_JOBS_LFS_SWEEP`,
 	} {
 		if !strings.Contains(out, want) {
