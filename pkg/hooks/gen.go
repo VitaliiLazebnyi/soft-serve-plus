@@ -132,10 +132,10 @@ const hookPerm fs.FileMode = 0o755
 // the mode of an existing file, so the mode is set explicitly to repair a hook
 // that lost its executable bit, e.g. after a restore from a backup.
 func writeHook(path string, data []byte) error {
-	if err := os.WriteFile(path, data, hookPerm); err != nil { //nolint:gosec // git runs only executable hooks
+	if err := os.WriteFile(path, data, hookPerm); err != nil { //nolint:gosec // G306/G302: git runs only executable hooks
 		return fmt.Errorf("write hook: %w", err)
 	}
-	if err := os.Chmod(path, hookPerm); err != nil { //nolint:gosec // git runs only executable hooks
+	if err := os.Chmod(path, hookPerm); err != nil { //nolint:gosec // G306/G302: git runs only executable hooks
 		return fmt.Errorf("make hook executable: %w", err)
 	}
 	return nil
