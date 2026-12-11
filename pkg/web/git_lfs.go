@@ -174,6 +174,8 @@ func (s *server) serviceLfsBatch(w http.ResponseWriter, r *http.Request, gr *git
 		recorded: recorded,
 		baseHref: baseHref,
 		auth:     s.lfsActionAuthFor(r, gr.logger, repo.Name(), time.Now()),
+
+		maxObjectSize: s.cfg.LFS.MaxObjectSize,
 	}
 	var objects []*lfs.ObjectResponse
 	// Actions carry no expiry (expires_at, expires_in).
@@ -291,6 +293,9 @@ type lfsBatch struct {
 	baseHref string
 	// auth is the credential the actions forward.
 	auth lfsActionAuth
+	// maxObjectSize is the largest object an upload may have; 0 means no
+	// limit.
+	maxObjectSize int64
 }
 
 // lfsObjectError returns the answer for o that is an error.
@@ -356,6 +361,14 @@ func (b lfsBatch) upload(objs []lfs.Pointer) ([]*lfs.ObjectResponse, error) {
 	for _, o := range objs {
 		if !o.IsValid() {
 			objects = append(objects, lfsObjectError(o, http.StatusUnprocessableEntity, "invalid object"))
+			continue
+		}
+
+		// An object over the limit is refused here, so the client does not
+		// send it; the upload route checks again.
+		if b.maxObjectSize > 0 && o.Size > b.maxObjectSize {
+			b.logger.Info("object too large", "oid", o.Oid, "size", o.Size, "repo", b.name)
+			objects = append(objects, lfsObjectError(o, http.StatusRequestEntityTooLarge, "object too large"))
 			continue
 		}
 
@@ -498,6 +511,15 @@ func (s *server) serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request, g
 		logger.Info("missing content length", "oid", oid)
 		renderJSON(w, gr.logger, http.StatusLengthRequired, lfs.ErrorResponse{
 			Message: "content length required",
+		})
+		return
+	}
+
+	// An object over the limit is refused before anything is read.
+	if max := cfg.LFS.MaxObjectSize; max > 0 && size > max {
+		logger.Info("object too large", "oid", oid, "size", size)
+		renderJSON(w, gr.logger, http.StatusRequestEntityTooLarge, lfs.ErrorResponse{
+			Message: "object too large",
 		})
 		return
 	}
