@@ -2373,6 +2373,28 @@ func (e *testEnv) useRetries() {
 	e.s.retryWindow = time.Minute
 }
 
+// A delivery the server refuses to send, as to a private address that is not
+// on the allowed list, is recorded once and not retried: no retry can pass.
+func TestDeliverDoesNotRetryPolicyRefusals(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.useRetries()
+	// The default client refuses loopback addresses before connecting.
+	w := e.newWebhook(t, "http://127.0.0.1:1/", "", ContentTypeJSON, EventPush)
+
+	if err := e.s.Deliver(e.ctx, []models.Webhook{w}, samplePayloadFor(e)); err != nil {
+		t.Fatal(err)
+	}
+
+	ds := e.deliveries(t, w.ID)
+	if got := len(ds); got != 1 {
+		t.Fatalf("len(ds) = %v, want 1 (%q)", got, ds[0].RequestError.String)
+	}
+	if got := ds[0].RequestError.String; !strings.Contains(got, "private or internal") {
+		t.Fatalf("ds[0].RequestError.String = %q, want the private address refusal", got)
+	}
+}
+
 // A delivery that gets a 5xx is retried, each attempt is recorded as its own
 // delivery, and all of them carry the GUID of the first.
 func TestDeliverRetriesServerErrors(t *testing.T) {
