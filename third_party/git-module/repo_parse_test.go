@@ -34,6 +34,8 @@ func newTestRepo(t *testing.T, format string, contents []string) (*Repository, s
 	for i, c := range contents {
 		require.NoError(t, os.WriteFile(dir+"/file.txt", []byte(c), 0o644))
 		run("add", "-A")
+		// Windows has no executable bit; record it in the index directly.
+		run("update-index", "--chmod=+x", "run.sh")
 		run("-c", "core.hooksPath="+os.DevNull, "commit", "-q", "-m", fmt.Sprintf("c%d", i))
 	}
 	r, err := Open(dir)

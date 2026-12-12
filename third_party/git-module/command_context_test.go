@@ -12,12 +12,20 @@ import (
 
 // runSlow runs c with files as stdout and stderr. git's child (sleep) outlives
 // the killed git and keeps a pipe open, which would make Wait wait for it.
+//
+// The orphaned sleep also keeps the output file and its working directory
+// open until it exits. Windows cannot delete open files, so these directories
+// are removed on a best-effort basis instead of through t.TempDir, whose
+// cleanup would fail the test.
 func runSlow(t *testing.T, c *Command) error {
 	t.Helper()
-	out, err := os.CreateTemp(t.TempDir(), "out")
+	dir, err := os.MkdirTemp("", "runslow")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	out, err := os.CreateTemp(dir, "out")
 	require.NoError(t, err)
 	defer out.Close()
-	return c.RunInDirPipeline(out, out, t.TempDir())
+	return c.RunInDirPipeline(out, out, dir)
 }
 
 func TestCommand_cancellationIsNotTimeout(t *testing.T) {
