@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,6 +25,7 @@ import (
 	"github.com/charmbracelet/soft-serve/pkg/lfs"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
 	"github.com/charmbracelet/soft-serve/pkg/ssrf"
+	"github.com/charmbracelet/soft-serve/pkg/storage"
 	"github.com/charmbracelet/soft-serve/pkg/webhook"
 )
 
@@ -841,7 +841,7 @@ func (d *Backend) removeFailedImport(ctx context.Context, user proto.User, r pro
 	if _, err := d.store.GetRepoByID(context.WithoutCancel(ctx), d.db, r.ID()); !errors.Is(err, db.ErrRecordNotFound) {
 		return
 	}
-	lfsPath := filepath.Join(d.cfg.DataPath, "lfs", strconv.FormatInt(r.ID(), 10))
+	lfsPath := storage.RepoDir(d.cfg.DataPath, r.ID())
 	if err := os.RemoveAll(lfsPath); err != nil {
 		d.logger.Error("failed to delete lfs objects of a failed import", "repo", r.Name(), "path", lfsPath, "err", err)
 	}
@@ -1086,7 +1086,7 @@ func (d *Backend) removeRepoFiles(name string, repoID int64, inPlace bool) {
 	if err := remove(rp); err != nil {
 		d.logger.Error("failed to delete repository directory", "repo", name, "path", rp, "err", err)
 	}
-	lfsPath := filepath.Join(d.cfg.DataPath, "lfs", strconv.FormatInt(repoID, 10))
+	lfsPath := storage.RepoDir(d.cfg.DataPath, repoID)
 	if err := os.RemoveAll(lfsPath); err != nil {
 		d.logger.Error("failed to delete lfs objects", "repo", name, "path", lfsPath, "err", err)
 	}
