@@ -83,6 +83,15 @@ ssh:
   max_connections: 256
   max_connections_per_ip: 32
 
+  # The maximum number of git services (clones and fetches, archives and
+  # pushes) running for SSH sessions at once, in total and for one client
+  # address. A connection may run several sessions, so these bound the git
+  # processes the connection limits alone do not. A service over a limit is
+  # refused with a message and the client may retry. A value of 0 means no
+  # limit.
+  max_git_processes: 64
+  max_git_processes_per_ip: 16
+
   # The signature algorithms the SSH server accepts for client public key
   # authentication. When empty, the server accepts every algorithm
   # golang.org/x/crypto/ssh considers secure, which leaves out the SHA-1 based

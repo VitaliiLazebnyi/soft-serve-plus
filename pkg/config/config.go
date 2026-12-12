@@ -94,6 +94,16 @@ type SSHConfig struct {
 	// Zero means no limit.
 	MaxConnectionsPerIP int `env:"MAX_CONNECTIONS_PER_IP" yaml:"max_connections_per_ip"`
 
+	// MaxGitProcesses is the maximum number of git services (upload-pack,
+	// upload-archive and receive-pack) running for SSH sessions at once.
+	// Further ones are refused with a message. Zero means no limit.
+	MaxGitProcesses int `env:"MAX_GIT_PROCESSES" yaml:"max_git_processes"`
+
+	// MaxGitProcessesPerIP is the maximum number of those running at once
+	// for one client address (one IPv4 address, or one IPv6 /64). Zero means
+	// no limit.
+	MaxGitProcessesPerIP int `env:"MAX_GIT_PROCESSES_PER_IP" yaml:"max_git_processes_per_ip"`
+
 	// PublicKeyAuthAlgorithms lists the signature algorithms the SSH server
 	// accepts for client public key authentication. When empty,
 	// DefaultSSHPublicKeyAuthAlgorithms is used.
@@ -453,6 +463,8 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_SSH_IDLE_TIMEOUT=%d", c.SSH.IdleTimeout),
 		fmt.Sprintf("SOFT_SERVE_SSH_MAX_CONNECTIONS=%d", c.SSH.MaxConnections),
 		fmt.Sprintf("SOFT_SERVE_SSH_MAX_CONNECTIONS_PER_IP=%d", c.SSH.MaxConnectionsPerIP),
+		fmt.Sprintf("SOFT_SERVE_SSH_MAX_GIT_PROCESSES=%d", c.SSH.MaxGitProcesses),
+		fmt.Sprintf("SOFT_SERVE_SSH_MAX_GIT_PROCESSES_PER_IP=%d", c.SSH.MaxGitProcessesPerIP),
 		fmt.Sprintf("SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS=%s", strings.Join(c.SSH.PublicKeyAuthAlgorithms, ",")),
 		fmt.Sprintf("SOFT_SERVE_GIT_ENABLED=%t", c.Git.Enabled),
 		fmt.Sprintf("SOFT_SERVE_GIT_LISTEN_ADDR=%s", c.Git.ListenAddr),
@@ -1049,6 +1061,8 @@ func DefaultConfig() *Config {
 			IdleTimeout:                 10 * 60, // 10 minutes
 			MaxConnections:              256,
 			MaxConnectionsPerIP:         32,
+			MaxGitProcesses:             64,
+			MaxGitProcessesPerIP:        16,
 		},
 		Git: GitConfig{
 			Enabled:             true,
@@ -1298,6 +1312,8 @@ func (c *Config) checkNotNegative() error {
 		{"max_repos_per_user", int64(c.MaxReposPerUser), noLimit},
 		{"ssh.max_connections", int64(c.SSH.MaxConnections), noLimit},
 		{"ssh.max_connections_per_ip", int64(c.SSH.MaxConnectionsPerIP), noLimit},
+		{"ssh.max_git_processes", int64(c.SSH.MaxGitProcesses), noLimit},
+		{"ssh.max_git_processes_per_ip", int64(c.SSH.MaxGitProcessesPerIP), noLimit},
 	} {
 		if v.value < 0 {
 			return fmt.Errorf("%s: %d is negative; %s", v.name, v.value, v.zero)
