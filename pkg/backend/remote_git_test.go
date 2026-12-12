@@ -303,3 +303,19 @@ func TestRunRemoteGitRemovesStaleTempPacks(t *testing.T) {
 		t.Errorf("removed after success: %v", err)
 	}
 }
+
+// A caller that watches a git command for life is told of everything git
+// prints, from either of its streams.
+func TestRunRemoteGitReportsActivity(t *testing.T) {
+	t.Parallel()
+	var n atomic.Int32
+	ctx := WithRemoteGitActivity(t.Context(), func() { n.Add(1) })
+	if err := RunRemoteGit(ctx, "", nil, "--version"); err != nil {
+		t.Fatal(err)
+	}
+	if n.Load() == 0 {
+		t.Error("the output of git was not reported as activity")
+	}
+	// Without a hook nothing happens.
+	NoteRemoteGitActivity(t.Context())
+}

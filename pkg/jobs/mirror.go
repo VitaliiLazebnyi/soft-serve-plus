@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"charm.land/log/v2"
@@ -22,6 +24,7 @@ import (
 	"github.com/charmbracelet/soft-serve/pkg/lfs"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
 	"github.com/charmbracelet/soft-serve/pkg/ssrf"
+	"github.com/charmbracelet/soft-serve/pkg/storage"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -143,7 +146,12 @@ func (m *MirrorPull) syncMirror(ctx context.Context, path string, names []string
 		if ctx.Err() != nil {
 			break
 		}
-		if err := m.runGit(ctx, path, env, "fetch", "--prune", "--", name, mirrorRefspec); err != nil {
+		// fetch.unpackLimit=1 makes git keep every pack it receives, as it
+		// otherwise does only from 100 objects on. A smaller fetch is
+		// unpacked into loose objects as it arrives, which the stall
+		// watcher does not measure, so a remote trickling a few large
+		// blobs would never be held to the minimum rate.
+		if err := m.runGit(ctx, path, env, "-c", "fetch.unpackLimit=1", "fetch", "--prune", "--progress", "--", name, mirrorRefspec); err != nil {
 			errs = append(errs, fmt.Errorf("fetching remote %q: %w", name, err))
 		}
 	}
@@ -169,12 +177,15 @@ type MirrorPull struct {
 	timeout time.Duration
 
 	// stallTimeout bounds how long the fetch of a mirror may go without
-	// the repository growing or changing on disk. git offers no read
-	// timeout for git:// remotes, and the low-speed settings do not stop
-	// an http remote that trickles just above the limit, so this watches
-	// the progress itself: a transfer that keeps writing keeps its worker
-	// up to timeout, one that does not is stopped after stallTimeout
-	// instead of holding the worker for the whole of timeout.
+	// a sign of life, and how long a transfer may crawl. git offers no
+	// read timeout for git:// remotes, and the low-speed settings do not
+	// stop an http remote that trickles just above the limit, so this
+	// watches the progress itself (see stallWatcher): git printing
+	// progress, or the pack it is receiving growing, keeps the worker up
+	// to timeout; neither for stallTimeout, or a transfer that grows
+	// every sample but slower than ssrf.GitLowSpeedLimit a second, stops
+	// it instead of holding the worker for the whole of timeout. The
+	// download of the LFS objects is held to the same rate.
 	stallTimeout time.Duration
 
 	// workers is how many mirrors sync at once; 0, the default, means
@@ -414,7 +425,7 @@ func (m *MirrorPull) syncMirrorRepo(jobCtx context.Context, listed proto.Reposit
 	defer func() {
 		if errors.Is(err, errFetchStalled) {
 			m.noteSyncTime(listed.ID(), true)
-			logger.Warn("mirror sync stopped, the fetch made no progress", "repo", name, "stall_timeout", m.stallTimeout)
+			logger.Warn("mirror sync stopped, it made no progress", "repo", name, "stall_timeout", m.stallTimeout)
 		} else if outOfTime(ctx, jobCtx, err) {
 			m.noteSyncTime(listed.ID(), true)
 			logger.Warn("mirror sync stopped, it ran out of time", "repo", name, "timeout", m.timeout)
@@ -511,8 +522,14 @@ func (m *MirrorPull) syncMirrorRepo(jobCtx context.Context, listed proto.Reposit
 		return err
 	}
 
-	if err := m.syncLFS(ctx, repo, lfs.NewClient(ep, logger)); err != nil {
+	lfsDir := storage.RepoDir(cfg.DataPath, repo.ID())
+	err = m.watched(ctx, "lfs sync", false, func() int64 { return dirSize(lfsDir) }, func(ctx context.Context) error {
+		return m.syncLFS(ctx, repo, lfs.NewClient(ep, logger))
+	})
+	if err != nil {
 		switch {
+		case errors.Is(err, errFetchStalled):
+			// Logged where the sync is recorded.
 		case errors.Is(err, backend.ErrLFSObjectsUnavailable):
 			// The next sync tries them again.
 			logger.Warn("mirrored repository without some lfs objects", "repo", name, "err", err)
@@ -532,68 +549,173 @@ func (m *MirrorPull) syncMirrorRepo(jobCtx context.Context, listed proto.Reposit
 // run. Once ctx is done it starts no further fetch and returns ctx's error
 // without logging: the server is stopping, or the sync ran out of time.
 func (m *MirrorPull) fetchMirror(ctx context.Context, name, dir string, remotes []string, env []string) error {
-	fctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	if m.stallTimeout > 0 {
-		go watchProgress(fctx, dir, m.stallTimeout, func() { cancel(errFetchStalled) })
-	}
-
-	err := m.syncMirror(fctx, dir, remotes, env)
-	if errors.Is(context.Cause(fctx), errFetchStalled) {
-		return fmt.Errorf("the fetch made no progress for %v: %w", m.stallTimeout, errFetchStalled)
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
-	}
-	if err != nil {
+	err := m.watched(ctx, "fetch", true, func() int64 { return tempPackSize(dir) }, func(ctx context.Context) error {
+		return m.syncMirror(ctx, dir, remotes, env)
+	})
+	if err != nil && !errors.Is(err, errFetchStalled) && ctx.Err() == nil {
 		m.logger.Error("error syncing mirror", "repo", name, "err", err)
 	}
 	return err
 }
 
-// errFetchStalled is the error of a fetch stopped for making no progress.
+// watched runs run under a stallWatcher and returns what it returned. When
+// the watcher stopped it, the error is errFetchStalled; when ctx is done,
+// ctx's error, whatever run made of it. phase names the step in the error.
+// size measures what the step has written so far. silent says whether a
+// step that prints and writes nothing is stalled (the fetch), or may just be
+// busy (the scan of the history before the LFS downloads, which the client's
+// own timeout covers once it is on the wire).
+func (m *MirrorPull) watched(ctx context.Context, phase string, silent bool, size func() int64, run func(context.Context) error) error {
+	if m.stallTimeout <= 0 {
+		err := run(ctx)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return err
+	}
+	fctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	w := &stallWatcher{stall: m.stallTimeout, minRate: ssrf.GitLowSpeedLimit, size: size, silent: silent}
+	w.note()
+	go w.watch(fctx, func(why string) { cancel(&stallError{why: why}) })
+
+	err := run(backend.WithRemoteGitActivity(fctx, w.note))
+	var se *stallError
+	if errors.As(context.Cause(fctx), &se) && ctx.Err() == nil {
+		return fmt.Errorf("the %s made no progress: %s: %w", phase, se.why, errFetchStalled)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
+// errFetchStalled is the error of a fetch, or an LFS sync, stopped for making
+// no progress.
 var errFetchStalled = errors.New("fetch stalled")
 
-// watchProgress calls stalled once the files under dir have neither grown nor
-// changed for stall, and returns when ctx is done or it has called stalled.
-// It samples a few times per stall period: the objects a fetch receives land
-// in the repository as it goes, so a transfer that is alive keeps changing
-// the sample.
-func watchProgress(ctx context.Context, dir string, stall time.Duration, stalled func()) {
-	tick := max(stall/5, time.Millisecond)
-	t := time.NewTicker(tick)
+// stallError is the cause a stallWatcher stops a step with.
+type stallError struct{ why string }
+
+func (e *stallError) Error() string { return e.why }
+
+// stallWatcher stops a transfer that is stuck or crawling. What it watches
+// is what is reliable for real git rather than any change on disk: git
+// writes nothing to the repository while the remote counts and compresses
+// objects, nor while it resolves deltas or checks connectivity, but it
+// prints progress (note) through all of them. So the transfer is alive as
+// long as git prints something or the files it receives into grow, and when
+// silent is set it is stalled once neither has happened for stall.
+//
+// Life is not enough: a remote that sends a byte now and then keeps the
+// files growing for ever. So a transfer that has grown at all over the last
+// stall must have averaged minRate bytes a second over it, or it is stalled
+// too. size is only a sum of a few files (not a walk of the
+// repository), since it is called every stall/5 for each fetching mirror.
+type stallWatcher struct {
+	stall   time.Duration
+	minRate int64
+	size    func() int64
+	silent  bool
+
+	lastOutput atomic.Int64 // unix nanoseconds of the last sign of life
+}
+
+// note records a sign of life.
+func (w *stallWatcher) note() { w.lastOutput.Store(time.Now().UnixNano()) }
+
+// watch calls stalled with the reason once the transfer is stalled, and
+// returns when ctx is done or it has done so.
+func (w *stallWatcher) watch(ctx context.Context, stalled func(why string)) {
+	t := time.NewTicker(max(w.stall/5, time.Millisecond))
 	defer t.Stop()
-	last, lastChange := dirSignature(dir), time.Now()
+	type sample struct {
+		at   time.Time
+		size int64
+	}
+	last := w.size()
+	alive := time.Now()
+	window := []sample{{alive, last}} // the samples of the last stall, plus the one before them
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			if sig := dirSignature(dir); sig != last {
-				last, lastChange = sig, now
-			} else if now.Sub(lastChange) >= stall {
-				stalled()
+			size := w.size()
+			if size > last {
+				alive = now
+			}
+			last = size
+			if out := time.Unix(0, w.lastOutput.Load()); out.After(alive) {
+				alive = out
+			}
+			window = append(window, sample{now, size})
+			for len(window) > 2 && now.Sub(window[1].at) >= w.stall {
+				window = window[1:]
+			}
+			// The rate is taken over the whole window rather than over an
+			// unbroken run of growth, so a remote that sends a byte every
+			// second or third sample is held to it too.
+			if old := window[0]; now.Sub(old.at) >= w.stall && size > old.size {
+				span := now.Sub(old.at)
+				if float64(size-old.size) < float64(w.minRate)*span.Seconds() {
+					stalled(fmt.Sprintf("it received %d bytes in %v, below %d a second", size-old.size, span.Round(time.Millisecond), w.minRate))
+					return
+				}
+			}
+			if w.silent && now.Sub(alive) >= w.stall {
+				stalled(fmt.Sprintf("nothing was printed or written for %v", w.stall))
 				return
 			}
 		}
 	}
 }
 
-// dirSignature summarises the files under dir by their count, sizes and
-// modification times; it differs between two samples whenever git wrote
-// anything in between.
-func dirSignature(dir string) [3]int64 {
-	var sig [3]int64
+// tempPackSize returns the size of the temporary pack files git is receiving
+// into in the repository at dir, which grow as the remote sends.
+func tempPackSize(dir string) int64 {
+	pack := filepath.Join(dir, "objects", "pack")
+	entries, _ := os.ReadDir(pack)
+	var size int64
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "tmp_") || e.IsDir() {
+			continue
+		}
+		size += openFileSize(filepath.Join(pack, e.Name()))
+	}
+	return size
+}
+
+// openFileSize returns the size of the file at path, read through a handle
+// to it. On Windows the size in a directory listing, and in a stat by path,
+// is not brought up to date while another process still has the file open
+// for writing, so a pack git is receiving would look as if it never grew.
+// A file that cannot be opened, as one git just renamed, counts as empty.
+func openFileSize(path string) int64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	info, err := f.Stat()
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+// dirSize returns the size of the files under dir; what can't be read, or
+// vanishes while it is walked, counts for nothing.
+func dirSize(dir string) int64 {
+	var size int64
 	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
 		if info, err := d.Info(); err == nil {
-			sig[0]++
-			sig[1] += info.Size()
-			sig[2] += info.ModTime().UnixNano()
+			size += info.Size()
 		}
 		return nil
 	})
-	return sig
+	return size
 }

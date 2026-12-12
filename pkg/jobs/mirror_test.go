@@ -530,8 +530,8 @@ func TestFetchMirrorFetchesEveryRemote(t *testing.T) {
 		t.Fatalf("fetchMirror stopped without being cancelled: %v", err)
 	}
 	want := [][]string{
-		{"fetch", "--prune", "--", "origin", "+refs/*:refs/*"},
-		{"fetch", "--prune", "--", "backup", "+refs/*:refs/*"},
+		{"-c", "fetch.unpackLimit=1", "fetch", "--prune", "--progress", "--", "origin", "+refs/*:refs/*"},
+		{"-c", "fetch.unpackLimit=1", "fetch", "--prune", "--progress", "--", "backup", "+refs/*:refs/*"},
 	}
 	if !slices.EqualFunc(*calls, want, slices.Equal[[]string]) {
 		t.Fatalf("ran %v, want %v", *calls, want)
@@ -954,7 +954,7 @@ func TestMirrorPullDeprioritisesSlowMirrors(t *testing.T) {
 	}
 }
 
-// A fetch that writes nothing for stallTimeout is stopped and recorded as
+// A fetch that prints and writes nothing for stallTimeout is stopped and recorded as
 // failed long before the sync's own timeout, so a stalled git:// remote does
 // not hold a worker for the whole of it; one that keeps writing is not.
 func TestFetchMirrorStall(t *testing.T) {
@@ -977,12 +977,19 @@ func TestFetchMirrorStall(t *testing.T) {
 		t.Errorf("stalled fetch held the worker for %v", time.Since(start))
 	}
 
-	// A transfer that keeps writing outlives several stall periods. It writes
-	// far more often than the stall timeout, so a slow CI runner's timer
-	// jitter cannot make it look stalled.
+	// A transfer that keeps receiving at a fair rate outlives several stall
+	// periods. It writes far more often than the stall timeout, so a slow CI
+	// runner's timer jitter cannot make it look stalled.
+	tmpPack := func(dir string, size int) error {
+		pack := filepath.Join(dir, "objects", "pack")
+		if err := os.MkdirAll(pack, 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(pack, "tmp_pack_x"), make([]byte, size), 0o644)
+	}
 	m.runGit = func(ctx context.Context, dir string, _ []string, _ ...string) error {
 		for i := range 60 {
-			if err := os.WriteFile(filepath.Join(dir, "pack"), []byte(strings.Repeat("x", i+1)), 0o644); err != nil {
+			if err := tmpPack(dir, (i+1)*8192); err != nil {
 				return err
 			}
 			select {
@@ -995,6 +1002,98 @@ func TestFetchMirrorStall(t *testing.T) {
 	}
 	if err := m.fetchMirror(context.Background(), "m", dir, []string{"origin"}, nil); err != nil {
 		t.Errorf("progressing fetch: err = %v, want nil", err)
+	}
+
+	// So does a git that prints progress and writes nothing, as while the
+	// remote counts objects or git resolves deltas.
+	m.runGit = func(ctx context.Context, _ string, _ []string, _ ...string) error {
+		for range 60 {
+			backend.NoteRemoteGitActivity(ctx)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+		return nil
+	}
+	if err := m.fetchMirror(context.Background(), "m", dir, []string{"origin"}, nil); err != nil {
+		t.Errorf("fetch that prints progress: err = %v, want nil", err)
+	}
+
+	// A remote that sends a byte at a time makes the pack grow at every
+	// sample, but far slower than the minimum rate.
+	m.runGit = func(ctx context.Context, dir string, _ []string, _ ...string) error {
+		for i := range 500 {
+			if err := tmpPack(dir, i+1); err != nil {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		return nil
+	}
+	if err := m.fetchMirror(context.Background(), "m", dir, []string{"origin"}, nil); !errors.Is(err, errFetchStalled) {
+		t.Errorf("trickling fetch: err = %v, want errFetchStalled", err)
+	}
+
+	// So does one that sends a byte only every third sample (a sample is a
+	// fifth of the stall timeout), which never grows at consecutive samples.
+	m.runGit = func(ctx context.Context, dir string, _ []string, _ ...string) error {
+		for i := range 200 {
+			if err := tmpPack(dir, i+1); err != nil {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(60 * time.Millisecond):
+			}
+		}
+		return nil
+	}
+	if err := m.fetchMirror(context.Background(), "m", dir, []string{"origin"}, nil); !errors.Is(err, errFetchStalled) {
+		t.Errorf("intermittent trickling fetch: err = %v, want errFetchStalled", err)
+	}
+}
+
+// The LFS download is held to the minimum rate too, but a sync that writes
+// nothing is not stalled: it may be scanning the history for pointers.
+func TestWatchedLFSTrickle(t *testing.T) {
+	t.Parallel()
+	_, cfg, be := newMirrorJobContext(t)
+	m := newTestMirrorPull(t, cfg, be, io.Discard)
+	m.stallTimeout = 100 * time.Millisecond
+
+	var size atomic.Int64
+	err := m.watched(context.Background(), "lfs sync", false, size.Load, func(ctx context.Context) error {
+		for range 500 {
+			size.Add(1)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		return nil
+	})
+	if !errors.Is(err, errFetchStalled) {
+		t.Errorf("trickling lfs sync: err = %v, want errFetchStalled", err)
+	}
+
+	err = m.watched(context.Background(), "lfs sync", false, size.Load, func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+			return nil
+		}
+	})
+	if err != nil {
+		t.Errorf("quiet lfs sync: err = %v, want nil", err)
 	}
 }
 
