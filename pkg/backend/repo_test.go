@@ -4858,6 +4858,31 @@ func TestCreateRepositoryCommitFailedRemovesDirectory(t *testing.T) {
 	}
 }
 
+// SQLite hands the ID of a rolled-back insert to the next one. When another
+// repository holds the ID after a failed create, the row is not ours: the
+// create failed and its directory goes, rather than the create reporting
+// success with the other repository's ID.
+func TestCreateRepositoryCommitFailedIDReusedRemovesDirectory(t *testing.T) {
+	t.Parallel()
+	be, cfg := newTestBackend(t)
+	ctx := asAdmin(t, be, backendTestContext(be, cfg))
+	be.registerTxDone = func(error) error {
+		// Another create took the rolled-back ID: the row under it has
+		// another name.
+		if _, err := be.db.ExecContext(ctx, `UPDATE repos SET name = 'other' WHERE name = 'new'`); err != nil {
+			t.Error(err)
+		}
+		return errors.New("driver: bad connection")
+	}
+
+	if _, err := be.CreateRepository(ctx, "new", defaultAdmin(t, be), proto.RepositoryOptions{}); err == nil {
+		t.Fatal("create succeeded although the row under its ID is another repository's")
+	}
+	if _, err := os.Lstat(be.repoPath("new")); !os.IsNotExist(err) {
+		t.Fatalf("directory left without a row: %v", err)
+	}
+}
+
 // When the outcome of a create cannot be read, the directory stays, as it
 // may have a row.
 func TestCreateRepositoryCommitOutcomeUnknownLeavesDirectory(t *testing.T) {
