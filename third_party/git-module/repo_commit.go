@@ -123,7 +123,10 @@ func (r *Repository) CatFileCommit(rev string, opts ...CatFileCommitOptions) (*C
 		return cache.(*Commit), nil
 	}
 
-	commitID, err := r.RevParse(rev, RevParseOptions{
+	// Peel the revision to a commit: for an annotated tag rev-parse alone
+	// prints the tag object's ID, which cat-file would silently peel, leaving
+	// the commit with the tag's ID.
+	commitID, err := r.RevParse(rev+"^{commit}", RevParseOptions{
 		Timeout: opt.Timeout,
 		// Only the context, environment and timeout apply to rev-parse; Args
 		// are meant for cat-file.
