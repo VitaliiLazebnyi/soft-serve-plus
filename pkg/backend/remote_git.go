@@ -3,9 +3,12 @@ package backend
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -41,6 +44,75 @@ const remoteGitOutputLimit = 4 << 10
 // someone deleted them by hand. git is killed if it is still running
 // RemoteGitWaitDelay later.
 func RunRemoteGit(ctx context.Context, dir string, env []string, args ...string) error {
+	return RunRemoteGitLimited(ctx, dir, env, "", 0, args...)
+}
+
+// ErrRemoteTooLarge is returned by RunRemoteGitLimited when what git
+// downloaded outgrew the limit and git was stopped.
+var ErrRemoteTooLarge = errors.New("the remote repository is larger than max_push_size")
+
+// remoteSizeCheckInterval is how often RunRemoteGitLimited measures the
+// directory it watches.
+const remoteSizeCheckInterval = 250 * time.Millisecond
+
+// RunRemoteGitLimited is RunRemoteGit that also stops git, with
+// ErrRemoteTooLarge, once the files under watch add up to more than limit
+// bytes; 0 means no limit. git has no receive-side cap for a clone or a
+// fetch, as receive.maxInputSize is for pushes, so the size of what it has
+// written is watched instead: a remote of the user's choosing could
+// otherwise fill the disk, held back only by the import timeout. watch is
+// the directory git writes the repository to, dir for a fetch, the clone's
+// target for a clone. It is measured every remoteSizeCheckInterval, so git
+// can write a little past limit before it is stopped.
+func RunRemoteGitLimited(ctx context.Context, dir string, env []string, watch string, limit int64, args ...string) error {
+	if limit > 0 && watch != "" {
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		go watchSize(ctx, watch, limit, func() { cancel(ErrRemoteTooLarge) })
+	}
+	err := runRemoteGit(ctx, dir, env, args...)
+	if err != nil && errors.Is(context.Cause(ctx), ErrRemoteTooLarge) {
+		return fmt.Errorf("%w (%d bytes): %w", ErrRemoteTooLarge, limit, err)
+	}
+	return err
+}
+
+// watchSize calls exceeded once the files under dir add up to more than
+// limit bytes, and returns when ctx is done or it has called exceeded.
+func watchSize(ctx context.Context, dir string, limit int64, exceeded func()) {
+	t := time.NewTicker(remoteSizeCheckInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if dirSize(dir) > limit {
+				exceeded()
+				return
+			}
+		}
+	}
+}
+
+// dirSize returns the size of the files under dir; what can't be read, or
+// vanishes while it is walked, counts for nothing.
+func dirSize(dir string) int64 {
+	var size int64
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			size += info.Size()
+		}
+		return nil
+	})
+	return size
+}
+
+func runRemoteGit(ctx context.Context, dir string, env []string, args ...string) error {
 	out := headTailBuffer{limit: remoteGitOutputLimit / 2}
 
 	cmd := exec.CommandContext(ctx, "git", args...)

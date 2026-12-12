@@ -255,7 +255,8 @@ type LFSConfig struct {
 	// MaxObjectSize is the largest LFS object, in bytes, that an upload
 	// batch offers to take and that an upload stores, over HTTP and SSH.
 	// Without it a client can fill the disk with one object. 0 means no
-	// limit.
+	// limit. A repository import (--lfs) and a mirror sync skip the
+	// objects their pointers declare larger than this.
 	MaxObjectSize int64 `env:"MAX_OBJECT_SIZE" yaml:"max_object_size"`
 }
 
@@ -365,7 +366,9 @@ type Config struct {
 	// MaxPushSize is the largest push, in bytes, that git receive-pack
 	// takes, over HTTP and SSH. It is passed to git as receive.maxInputSize,
 	// and an HTTP push's body is bounded by it after decompression, so a
-	// client cannot fill the disk with one push. 0 means no limit.
+	// client cannot fill the disk with one push. It also stops a repository
+	// import's clone and a mirror's fetch once the repository is larger on
+	// disk. 0 means no limit.
 	MaxPushSize int64 `env:"MAX_PUSH_SIZE" yaml:"max_push_size"`
 
 	// FsckObjects makes git receive-pack check each pushed object
