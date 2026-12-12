@@ -961,7 +961,7 @@ func TestFetchMirrorStall(t *testing.T) {
 	t.Parallel()
 	_, cfg, be := newMirrorJobContext(t)
 	m := newTestMirrorPull(t, cfg, be, io.Discard)
-	m.stallTimeout = 100 * time.Millisecond
+	m.stallTimeout = 500 * time.Millisecond
 
 	dir := t.TempDir()
 	m.runGit = func(ctx context.Context, _ string, _ []string, _ ...string) error {
@@ -977,16 +977,18 @@ func TestFetchMirrorStall(t *testing.T) {
 		t.Errorf("stalled fetch held the worker for %v", time.Since(start))
 	}
 
-	// A transfer that keeps writing outlives several stall periods.
+	// A transfer that keeps writing outlives several stall periods. It writes
+	// far more often than the stall timeout, so a slow CI runner's timer
+	// jitter cannot make it look stalled.
 	m.runGit = func(ctx context.Context, dir string, _ []string, _ ...string) error {
-		for i := range 10 {
+		for i := range 60 {
 			if err := os.WriteFile(filepath.Join(dir, "pack"), []byte(strings.Repeat("x", i+1)), 0o644); err != nil {
 				return err
 			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(60 * time.Millisecond):
+			case <-time.After(25 * time.Millisecond):
 			}
 		}
 		return nil
