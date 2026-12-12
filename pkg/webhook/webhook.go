@@ -399,7 +399,7 @@ func (s *Sender) send(ctx context.Context, w models.Webhook, event Event, ct Con
 		}
 
 		recErr := s.recordDelivery(ctx, w, event, req, reqErr, resStatus, resHeaders, resBody)
-		if !retry || recErr != nil || attempt >= len(s.retryDelays) || (reqErr == nil && resStatus < 500) {
+		if !retry || recErr != nil || attempt >= len(s.retryDelays) || (reqErr == nil && resStatus < 500) || refusedByPolicy(reqErr) {
 			return recErr
 		}
 		delay := s.retryDelays[attempt]
@@ -415,6 +415,14 @@ func (s *Sender) send(ctx context.Context, w models.Webhook, event Event, ct Con
 		case <-time.After(delay):
 		}
 	}
+}
+
+// refusedByPolicy reports whether err is the server's own refusal to connect
+// to the webhook's address, as for a private address that is not on the
+// allowed list. Sending again cannot succeed, so such a failure is not
+// retried: a retry would only record the same refusal twice.
+func refusedByPolicy(err error) bool {
+	return err != nil && errors.Is(err, ssrf.ErrPrivateIP)
 }
 
 // attempt sends one request to w and returns it with what came back. err is
