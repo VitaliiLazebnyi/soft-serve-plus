@@ -96,7 +96,8 @@ type SSHConfig struct {
 
 	// MaxGitProcesses is the maximum number of git services (upload-pack,
 	// upload-archive and receive-pack) running for SSH sessions at once.
-	// Further ones are refused with a message. Zero means no limit.
+	// Further ones are refused with a message. Other SSH commands that run
+	// git, such as repo tree or blob, do not count. Zero means no limit.
 	MaxGitProcesses int `env:"MAX_GIT_PROCESSES" yaml:"max_git_processes"`
 
 	// MaxGitProcessesPerIP is the maximum number of those running at once
