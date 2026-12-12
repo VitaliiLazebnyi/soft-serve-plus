@@ -1583,8 +1583,18 @@ func TestChangesAfterShutdownStartSkipDelivery(t *testing.T) {
 	if !strings.Contains(e.logs.String(), "webhook event skipped: server is shutting down") {
 		t.Fatal("not true: strings.Contains(e.logs.String(), \"webhook event skipped: server is shutting down\")")
 	}
-	if got := len(e.deliveredEvents(t, id)); got != 0 {
-		t.Fatalf("len(e.deliveredEvents(t, id)) = %v, want %v", got, 0)
+	// The skipped event is recorded, in the background, as a delivery that
+	// was never sent, so it can be redelivered. Wait for that recording
+	// before checking, or whether it shows up depends on timing.
+	e.drainRecordings(t)
+	list, err := e.be.ListWebhookDeliveries(e.ctx, e.repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range list {
+		if d.ResponseStatus != 0 {
+			t.Fatalf("delivery %v has response status %d; want an unsent delivery recorded as skipped at shutdown", d.ID, d.ResponseStatus)
+		}
 	}
 }
 

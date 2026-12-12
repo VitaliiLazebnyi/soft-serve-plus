@@ -1262,9 +1262,14 @@ func TestBranchAndTagEventsUseBackgroundDeliveries(t *testing.T) {
 	}
 
 	// The queue is closed now, as during shutdown: the change still happens,
-	// but its event is skipped.
+	// but its event is not sent. It is recorded, in the background, as a
+	// delivery that failed because the server was shutting down, so it can be
+	// redelivered; wait for that record rather than racing it. (Every
+	// delivery here fails, since the hook points at a closed port, so the
+	// record is told apart only by being the fourth.)
 	run("branch", "delete", "hooks", "main")
-	if got, want := events(), ([]string{"branch_tag_delete", "branch_tag_delete", "repository"}); !reflect.DeepEqual(got, want) {
+	whAwaitDeliveries(t, ownerCtx, be, "hooks", id, 4)
+	if got, want := events(), ([]string{"branch_tag_delete", "branch_tag_delete", "branch_tag_delete", "repository"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("events() = %v, want %v", got, want)
 	}
 }
