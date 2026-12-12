@@ -19,6 +19,7 @@ import (
 	gitm "github.com/aymanbagabas/git-module"
 	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/db"
+	"github.com/charmbracelet/soft-serve/pkg/db/models"
 	"github.com/charmbracelet/soft-serve/pkg/lfs"
 	"github.com/charmbracelet/soft-serve/pkg/proto"
 	"github.com/charmbracelet/soft-serve/pkg/storage"
@@ -250,6 +251,9 @@ func isObjectID(s string) bool {
 	return err == nil
 }
 
+// lfsLookupChunk is how many pointers are looked up in the database at once.
+const lfsLookupChunk = 500
+
 // lfsBatchSize is how many objects one download batch request asks for.
 const lfsBatchSize = 20
 
@@ -279,6 +283,7 @@ func (d *Backend) storeMissingLFSObjects(ctx context.Context, repo proto.Reposit
 		verified: make(map[string]bool),
 		queued:   make(map[lfsPointerKey]bool),
 		batched:  make(map[string]bool),
+		known:    make(map[string]models.LFSObject),
 	}
 	return s.run(pointerChan, errChan)
 }
@@ -305,6 +310,10 @@ type lfsSync struct {
 	strg      storage.Storage
 	logger    *log.Logger
 
+	// known holds the records found by the last lookup, by oid, zero for an
+	// oid without one. An entry is dropped when its record is written, so
+	// what is left is current.
+	known map[string]models.LFSObject
 	// recorded holds the recorded sizes of the objects that are already in
 	// the database but to be downloaded. Those only need their content
 	// written, and their record corrected if the size is wrong.
@@ -329,24 +338,21 @@ type lfsSync struct {
 // *lfsScanError, or an *lfsObjectsUnavailableError if some objects could
 // not be had.
 func (s *lfsSync) run(pointers <-chan lfs.PointerBlob, errs <-chan error) error {
+	// The pointers are looked up in the database in chunks, as one query
+	// per pointer is far too many for a repository with a lot of them.
+	chunk := make([]lfs.Pointer, 0, lfsLookupChunk)
 	for pointer := range pointers {
-		key := lfsPointerKey{pointer.Oid, pointer.Size}
-		if s.queued[key] {
+		chunk = append(chunk, pointer.Pointer)
+		if len(chunk) < lfsLookupChunk {
 			continue
 		}
-
-		need, err := s.missing(pointer.Pointer)
-		if err != nil {
+		if err := s.check(chunk); err != nil {
 			return err
 		}
-		if !need {
-			continue
-		}
-
-		s.queued[key] = true
-		if err := s.queue(pointer.Pointer); err != nil {
-			return err
-		}
+		chunk = chunk[:0]
+	}
+	if err := s.check(chunk); err != nil {
+		return err
 	}
 
 	if err, ok := <-errs; ok {
@@ -382,6 +388,64 @@ func (s *lfsSync) run(pointers <-chan lfs.PointerBlob, errs <-chan error) error 
 	return nil
 }
 
+// check looks up the records of pointers with one query, then queues the
+// pointers whose objects are missing.
+func (s *lfsSync) check(pointers []lfs.Pointer) error {
+	if len(pointers) == 0 {
+		return nil
+	}
+
+	oids := make([]string, 0, len(pointers))
+	for _, p := range pointers {
+		oids = append(oids, p.Oid)
+	}
+	objs, err := s.datastore.GetLFSObjectsByOids(s.ctx, s.dbx, s.repo.ID(), oids)
+	if err != nil {
+		return err
+	}
+	clear(s.known)
+	for _, p := range pointers {
+		s.known[p.Oid] = models.LFSObject{}
+	}
+	for _, obj := range objs {
+		s.known[obj.Oid] = obj
+	}
+
+	for _, p := range pointers {
+		key := lfsPointerKey{p.Oid, p.Size}
+		if s.queued[key] {
+			continue
+		}
+
+		need, err := s.missing(p)
+		if err != nil {
+			return err
+		}
+		if !need {
+			continue
+		}
+
+		s.queued[key] = true
+		if err := s.queue(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// record returns the record of oid, from the last lookup if it is still
+// good. A zero ID means there is none.
+func (s *lfsSync) record(oid string) (models.LFSObject, error) {
+	if obj, ok := s.known[oid]; ok {
+		return obj, nil
+	}
+	obj, err := s.datastore.GetLFSObjectByOid(s.ctx, s.dbx, s.repo.ID(), oid)
+	if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
+		return models.LFSObject{}, err
+	}
+	return obj, nil
+}
+
 // isObject reports whether the file on disk of oid is a regular file of
 // size bytes that holds the object; one that can't be read is not. It is
 // only checked when its size or its record disagrees with a pointer, as
@@ -405,8 +469,8 @@ func (s *lfsSync) objectFailed(p lfs.Pointer, err error) {
 // object already on disk is recorded if it isn't yet.
 func (s *lfsSync) missing(pointer lfs.Pointer) (bool, error) {
 	ctx, repo := s.ctx, s.repo
-	obj, err := s.datastore.GetLFSObjectByOid(ctx, s.dbx, repo.ID(), pointer.Oid)
-	if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
+	obj, err := s.record(pointer.Oid)
+	if err != nil {
 		return false, err
 	}
 
@@ -418,6 +482,8 @@ func (s *lfsSync) missing(pointer lfs.Pointer) (bool, error) {
 	case err == nil && fi.Size() == pointer.Size && (obj.ID == 0 || obj.Size == pointer.Size):
 		// The object is on disk, make sure it's recorded.
 		if obj.ID == 0 {
+			// The lookup is stale from here on.
+			delete(s.known, pointer.Oid)
 			if err := recordLFSObject(ctx, s.dbx, s.datastore, repo.ID(), pointer); err != nil {
 				return false, err
 			}
@@ -429,6 +495,7 @@ func (s *lfsSync) missing(pointer lfs.Pointer) (bool, error) {
 		// is the object, its size is the right one.
 		if s.isObject(pointer.Oid, fi.Size()) {
 			s.logger.Info("correcting the recorded size of lfs object", "repo", repo.Name(), "oid", pointer.Oid, "size", pointer.Size, "recorded", obj.Size)
+			delete(s.known, pointer.Oid)
 			return false, s.datastore.UpdateLFSObjectSize(ctx, s.dbx, repo.ID(), pointer.Oid, pointer.Size)
 		}
 	case err == nil && obj.ID != 0 && obj.Size == fi.Size():
@@ -530,6 +597,7 @@ func (s *lfsSync) store(p lfs.Pointer, content io.Reader) error {
 	}
 
 	s.verified[p.Oid] = true
+	delete(s.known, p.Oid)
 
 	if size, ok := s.recorded[p.Oid]; ok && size != p.Size {
 		// Older versions could record the size of a malformed pointer; the
