@@ -51,11 +51,11 @@ func slowGitRemote(t *testing.T, src string, piece int, delay time.Duration) (st
 	var mu sync.Mutex
 	var conns []net.Conn
 	stop := func() {
-		proxy.Close() //nolint:errcheck,gosec
+		proxy.Close() //nolint:errcheck
 		mu.Lock()
 		defer mu.Unlock()
 		for _, c := range conns {
-			c.Close() //nolint:errcheck,gosec
+			c.Close() //nolint:errcheck
 		}
 		conns = nil
 	}
