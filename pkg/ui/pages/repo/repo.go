@@ -225,6 +225,20 @@ func (r *Repo) Init() tea.Cmd {
 	)
 }
 
+// Leave cancels the loads in flight when the user leaves the page for
+// another: nobody waits for their results, and the git processes behind
+// them, a commit count over the whole history among them, would run on
+// until the next repository is opened. Results that are already on their
+// way are dropped as out of date. Opening a repository loads everything
+// again.
+func (r *Repo) Leave() {
+	r.gen++
+	r.refLoad.Stop()
+	for _, p := range r.panes {
+		p.stop()
+	}
+}
+
 // busy reports whether the page or one of its tabs is loading.
 func (r *Repo) busy() bool {
 	switch r.state {
