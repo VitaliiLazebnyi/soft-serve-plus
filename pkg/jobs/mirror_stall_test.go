@@ -115,6 +115,7 @@ func TestFetchMirrorRealGitTrickle(t *testing.T) {
 	src := newSlowSource(t, 1<<20)
 	url := slowGitRemote(t, src, 8, 20*time.Millisecond)
 	r := newRepoWithRemotes(t, map[string]string{"origin": url})
+	removeWhenFreed(t, r.Path)
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -143,12 +144,28 @@ func TestFetchMirrorRealGitSlow(t *testing.T) {
 	// About 50 KB a second: slow, but far above the minimum rate.
 	url := slowGitRemote(t, src, 256, 5*time.Millisecond)
 	r := newRepoWithRemotes(t, map[string]string{"origin": url})
+	removeWhenFreed(t, r.Path)
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	if err := m.fetchMirror(ctx, "m", r.Path, []string{"origin"}, nil); err != nil {
 		t.Fatalf("fetch from a slow remote: %v", err)
 	}
+}
+
+// removeWhenFreed removes dir when the test ends, trying again for a while
+// while it is still in use. On Windows, stopping git does not stop the
+// children it started, and one still receiving the pack keeps files in dir
+// open until it notices; Windows cannot delete open files. It runs before
+// the t.TempDir cleanup that made dir, so that one finds nothing left.
+func removeWhenFreed(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for os.RemoveAll(dir) != nil && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
 }
 
 // relayPackets copies the pkt-lines in from to w. The payload of a packet on
