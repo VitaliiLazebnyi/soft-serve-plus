@@ -436,11 +436,13 @@ func (ui *Model) openRepoCmd(rn string) tea.Cmd {
 
 // recheckRepoCmd returns a command that checks the user still reads the open
 // repository, and that it is still the repository that was opened, when msg
-// is input on the repository page and the last check is older than
-// recheckInterval. It must be called from Update.
+// is input on the repository page, or a resize, and the last check is older
+// than recheckInterval. The wheel and a resize make the page load data as
+// much as a key press does (the Commits tab loads its next page on both), so
+// they check too. It must be called from Update.
 func (ui *Model) recheckRepoCmd(msg tea.Msg) tea.Cmd {
 	switch msg.(type) {
-	case tea.KeyPressMsg, tea.MouseClickMsg:
+	case tea.KeyPressMsg, tea.MouseClickMsg, tea.MouseWheelMsg, tea.WindowSizeMsg:
 	default:
 		return nil
 	}
@@ -461,9 +463,33 @@ func (ui *Model) recheckRepoCmd(msg tea.Msg) tea.Cmd {
 	user := proto.UserFromContext(ctx)
 	name := ui.openName
 	return func() tea.Msg {
+		// The user the session started with may have lost admin or been
+		// deleted since, so the check reads the account again.
+		user, err := currentUser(ctx, be, user)
+		if err != nil {
+			return repoCheckMsg{gen: gen, err: err}
+		}
 		r, err := openRepo(ctx, be, user, name)
 		return repoCheckMsg{gen: gen, id: idOf(r), repo: r, err: err}
 	}
+}
+
+// currentUser returns the account of user read again, so a change of the
+// admin flag, or the account's removal, counts at once. A removed account
+// reads nothing, as a repository the caller cannot read. A session without
+// an account (anonymous) has nothing to read again.
+func currentUser(ctx context.Context, be *backend.Backend, user proto.User) (proto.User, error) {
+	if user == nil {
+		return nil, nil
+	}
+	u, err := be.UserByID(ctx, user.ID())
+	if errors.Is(err, proto.ErrUserNotFound) {
+		return nil, common.ErrMissingRepo
+	}
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
 }
 
 func idOf(r proto.Repository) int64 {
