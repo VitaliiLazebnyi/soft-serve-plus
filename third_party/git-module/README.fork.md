@@ -30,3 +30,8 @@ the root go.mod. It differs from upstream in SHA-256 repository support:
 Upstream's tests are left out but for sha1_test.go: they need upstream's
 test repository and network access. Doc comments use a placeholder,
 <EMAIL>, in place of upstream's example author's address.
+
+The fork also leaves out upstream's `.github/` directory and `.golangci.yml`.
+Upstream's workflows run only on its own repository and its lint settings
+are not used by this build, so they would suggest checks that never run. The
+root repository's workflows and `.golangci.yml` cover this code instead.
