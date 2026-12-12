@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -21,8 +22,10 @@ import (
 // hands the pack to the client in pieces of piece bytes, one every delay, as a
 // remote on a slow link would. The pack arrives in sideband packets of up to
 // 64 KB, which git waits for whole, so the proxy cuts them into small ones;
-// everything else passes at once. It returns the URL.
-func slowGitRemote(t *testing.T, src string, piece int, delay time.Duration) string {
+// everything else passes at once. It returns the URL and a stop function
+// that closes the proxy and every connection through it, so a git still
+// reading from it sees the end at once; it also runs when the test ends.
+func slowGitRemote(t *testing.T, src string, piece int, delay time.Duration) (string, func()) {
 	t.Helper()
 	// git daemon wants a port; take a free one.
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -45,13 +48,27 @@ func slowGitRemote(t *testing.T, src string, piece int, delay time.Duration) str
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { proxy.Close() }) //nolint:errcheck
+	var mu sync.Mutex
+	var conns []net.Conn
+	stop := func() {
+		proxy.Close() //nolint:errcheck,gosec
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			c.Close() //nolint:errcheck,gosec
+		}
+		conns = nil
+	}
+	t.Cleanup(stop)
 	go func() {
 		for {
 			c, err := proxy.Accept()
 			if err != nil {
 				return
 			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
 			go func() {
 				defer c.Close() //nolint:errcheck
 				var up net.Conn
@@ -64,13 +81,16 @@ func slowGitRemote(t *testing.T, src string, piece int, delay time.Duration) str
 				if err != nil {
 					return
 				}
+				mu.Lock()
+				conns = append(conns, up)
+				mu.Unlock()
 				defer up.Close()  //nolint:errcheck
 				go io.Copy(up, c) //nolint:errcheck
 				relayPackets(c, bufio.NewReader(up), piece, delay)
 			}()
 		}
 	}()
-	return "git://" + proxy.Addr().String() + "/" + filepath.Base(src)
+	return "git://" + proxy.Addr().String() + "/" + filepath.Base(src), stop
 }
 
 // newSlowSource makes a repository holding about size bytes that do not
@@ -113,7 +133,7 @@ func TestFetchMirrorRealGitTrickle(t *testing.T) {
 	m.stallTimeout = time.Second
 
 	src := newSlowSource(t, 1<<20)
-	url := slowGitRemote(t, src, 8, 20*time.Millisecond)
+	url, stopRemote := slowGitRemote(t, src, 8, 20*time.Millisecond)
 	r := newRepoWithRemotes(t, map[string]string{"origin": url})
 	removeWhenFreed(t, r.Path)
 
@@ -121,6 +141,9 @@ func TestFetchMirrorRealGitTrickle(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	err := m.fetchMirror(ctx, "m", r.Path, []string{"origin"}, nil)
+	// On Windows the stopped git's children keep reading from the remote,
+	// and keep files in r.Path open, until the connection ends.
+	stopRemote()
 	if !errors.Is(err, errFetchStalled) {
 		t.Fatalf("fetch from a trickling remote: err = %v, want errFetchStalled", err)
 	}
@@ -142,7 +165,7 @@ func TestFetchMirrorRealGitSlow(t *testing.T) {
 
 	src := newSlowSource(t, 150<<10)
 	// About 50 KB a second: slow, but far above the minimum rate.
-	url := slowGitRemote(t, src, 256, 5*time.Millisecond)
+	url, _ := slowGitRemote(t, src, 256, 5*time.Millisecond)
 	r := newRepoWithRemotes(t, map[string]string{"origin": url})
 	removeWhenFreed(t, r.Path)
 
