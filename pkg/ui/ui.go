@@ -361,8 +361,11 @@ func (ui *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !resized && !rendered && ui.state != loadingState && (forwardInput || !common.IsInputMsg(msg)) {
 		cmds = append(cmds, ui.pages[ui.activePage].Update(msg))
 	}
-	// This fixes determining the height margin of the footer.
-	ui.SetSize(ui.width, ui.height)
+	// This fixes determining the height margin of the footer. A message that
+	// cannot change the layout, such as a spinner tick, skips it.
+	if !common.IsLayoutNeutralMsg(msg) {
+		ui.SetSize(ui.width, ui.height)
+	}
 	return ui, tea.Batch(cmds...)
 }
 
