@@ -2450,3 +2450,39 @@ func TestReadableRefusesBackslashNames(t *testing.T) {
 		}
 	}
 }
+
+// TestUserByAccessTokenLoadsKeysLazily verifies the token lookup does not
+// read the user's public keys, which the HTTP transport never uses, and that
+// PublicKeys still returns the user's keys when asked.
+func TestUserByAccessTokenLoadsKeysLazily(t *testing.T) {
+	t.Parallel()
+	be, _ := newTestBackend(t)
+	ctx := context.Background()
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := be.CreateAccessToken(ctx, owner, "t", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := be.UserByAccessToken(ctx, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A key added after the lookup and before the first PublicKeys call is
+	// seen only when the keys were not read with the lookup.
+	pk := newTestPublicKey(t)
+	if err := be.AddPublicKey(ctx, "owner", pk); err != nil {
+		t.Fatal(err)
+	}
+	keys := u.PublicKeys()
+	if len(keys) != 1 || !bytes.Equal(keys[0].Marshal(), pk.Marshal()) {
+		t.Fatalf("u.PublicKeys() = %v, want the added key", keys)
+	}
+	if again := u.PublicKeys(); len(again) != 1 {
+		t.Fatalf("second PublicKeys() = %v, want the same keys", again)
+	}
+}
