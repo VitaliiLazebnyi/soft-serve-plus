@@ -94,10 +94,11 @@ type ptySession struct {
 
 func (s ptySession) Pty() (ssh.Pty, <-chan ssh.Window, bool) { return ssh.Pty{}, nil, s.pty }
 
-// Plain blob and commit --patch output is the repository's bytes, which a
-// terminal must not be sent as they are: with a pty the escape sequences
-// are stripped; without one the output is byte for byte, with no newline
-// added to it.
+// Plain blob and commit --patch output is the repository's bytes, which the
+// client's terminal must not be sent as they are. The server cannot see
+// whether the client's stdout is a terminal (ssh allocates no pty without
+// -t), so output is sanitised with or without a pty, and only --raw gives
+// the exact bytes.
 func TestPlainOutputPty(t *testing.T) {
 	t.Setenv("SOFT_SERVE_NO_COLOR", "")
 	ctx, be := newAuthTestContext(t)
@@ -109,28 +110,32 @@ func TestPlainOutputPty(t *testing.T) {
 		return context.WithValue(ownerCtx, ContextKeySession, ssh.Session(ptySession{pty: pty}))
 	}
 
-	for _, args := range [][]string{
-		{"blob", "hooks", "evil.txt"},
-		{"commit", "--patch", "hooks", "HEAD"},
-	} {
-		piped, _, err := runRepoOutput(t, withPty(false), args...)
-		if err != nil {
-			t.Fatalf("%v: %v", args, err)
-		}
-		if !strings.Contains(piped, evil) {
-			t.Errorf("%v without a pty = %q; want the bytes unchanged", args, piped)
-		}
-		tty, _, err := runRepoOutput(t, withPty(true), args...)
-		if err != nil {
-			t.Fatalf("%v: %v", args, err)
-		}
-		if strings.ContainsAny(tty, "\x1b\x07") || !strings.Contains(tty, "red") {
-			t.Errorf("%v with a pty = %q; want it sanitised", args, tty)
-		}
-	}
+	for _, pty := range []bool{false, true} {
+		for _, args := range [][]string{
+			{"blob", "hooks", "evil.txt"},
+			{"commit", "--patch", "hooks", "HEAD"},
+		} {
+			out, _, err := runRepoOutput(t, withPty(pty), args...)
+			if err != nil {
+				t.Fatalf("%v: %v", args, err)
+			}
+			if strings.ContainsAny(out, "\x1b\x07") || !strings.Contains(out, "red") {
+				t.Errorf("%v with pty=%v = %q; want it sanitised", args, pty, out)
+			}
 
-	piped, _, _ := runRepoOutput(t, withPty(false), "blob", "hooks", "evil.txt")
-	if piped != evil {
-		t.Errorf("blob without a pty = %q; want %q with no added newline", piped, evil)
+			raw := append([]string{args[0], "--raw"}, args[1:]...)
+			out, _, err = runRepoOutput(t, withPty(pty), raw...)
+			if err != nil {
+				t.Fatalf("%v: %v", raw, err)
+			}
+			if !strings.Contains(out, evil) {
+				t.Errorf("%v with pty=%v = %q; want the bytes unchanged", raw, pty, out)
+			}
+		}
+
+		out, _, _ := runRepoOutput(t, withPty(pty), "blob", "--raw", "hooks", "evil.txt")
+		if out != evil {
+			t.Errorf("blob --raw with pty=%v = %q; want %q with no added newline", pty, out, evil)
+		}
 	}
 }
