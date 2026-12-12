@@ -681,11 +681,27 @@ func tempPackSize(dir string) int64 {
 		if !strings.HasPrefix(e.Name(), "tmp_") || e.IsDir() {
 			continue
 		}
-		if info, err := e.Info(); err == nil {
-			size += info.Size()
-		}
+		size += openFileSize(filepath.Join(pack, e.Name()))
 	}
 	return size
+}
+
+// openFileSize returns the size of the file at path, read through a handle
+// to it. On Windows the size in a directory listing, and in a stat by path,
+// is not brought up to date while another process still has the file open
+// for writing, so a pack git is receiving would look as if it never grew.
+// A file that cannot be opened, as one git just renamed, counts as empty.
+func openFileSize(path string) int64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	info, err := f.Stat()
+	if err != nil {
+		return 0
+	}
+	return info.Size()
 }
 
 // dirSize returns the size of the files under dir; what can't be read, or
