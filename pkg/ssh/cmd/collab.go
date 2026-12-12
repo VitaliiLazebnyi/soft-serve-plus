@@ -74,9 +74,9 @@ func (cmds *Commands) collabAddCommand() *cobra.Command {
 			}
 
 			if rr == nil {
-				return be.AddCollaborator(ctx, proto.UserFromContext(ctx), repoArg(args), username, level)
+				return cmds.clientError(ctx, "add collaborator", be.AddCollaborator(ctx, proto.UserFromContext(ctx), repoArg(args), username, level))
 			}
-			return be.AddResolvedCollaborator(ctx, proto.UserFromContext(ctx), rr, username, level)
+			return cmds.clientError(ctx, "add collaborator", be.AddResolvedCollaborator(ctx, proto.UserFromContext(ctx), rr, username, level))
 		}),
 	}
 
@@ -102,9 +102,9 @@ func (cmds *Commands) collabRemoveCommand() *cobra.Command {
 			}
 
 			if rr == nil {
-				return be.RemoveCollaborator(ctx, proto.UserFromContext(ctx), repoArg(args), username)
+				return cmds.clientError(ctx, "remove collaborator", be.RemoveCollaborator(ctx, proto.UserFromContext(ctx), repoArg(args), username))
 			}
-			return be.RemoveResolvedCollaborator(ctx, proto.UserFromContext(ctx), rr, username)
+			return cmds.clientError(ctx, "remove collaborator", be.RemoveResolvedCollaborator(ctx, proto.UserFromContext(ctx), rr, username))
 		}),
 	}
 
@@ -129,7 +129,7 @@ func (cmds *Commands) collabListCommand() *cobra.Command {
 				collabs, err = be.ResolvedCollaborators(ctx, rr)
 			}
 			if err != nil {
-				return err
+				return cmds.clientError(ctx, "list collaborators", err)
 			}
 
 			for _, c := range collabs {
