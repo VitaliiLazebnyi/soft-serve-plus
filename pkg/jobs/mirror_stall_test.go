@@ -77,7 +77,16 @@ func slowGitRemote(t *testing.T, src string, piece int, delay time.Duration) str
 // compress.
 func newSlowSource(t *testing.T, size int) string {
 	t.Helper()
-	src := filepath.Join(t.TempDir(), "src")
+	// On Windows the upload-pack that git daemon starts can outlive the
+	// daemon for a moment and keep the repository open, and Windows cannot
+	// delete open files; t.TempDir's cleanup would fail the test, so this
+	// directory is removed on a best-effort basis.
+	parent, err := os.MkdirTemp("", "slowsrc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	src := filepath.Join(parent, "src")
 	runGit(t, "", "init", "-q", "-b", "main", src)
 	data := make([]byte, size)
 	if _, err := rand.Read(data); err != nil {
