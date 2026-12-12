@@ -6,8 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"charm.land/log/v2"
@@ -155,6 +159,15 @@ type MirrorPull struct {
 	// endpoints that trickle data just fast enough.
 	timeout time.Duration
 
+	// stallTimeout bounds how long the fetch of a mirror may go without
+	// the repository growing or changing on disk. git offers no read
+	// timeout for git:// remotes, and the low-speed settings do not stop
+	// an http remote that trickles just above the limit, so this watches
+	// the progress itself: a transfer that keeps writing keeps its worker
+	// up to timeout, one that does not is stopped after stallTimeout
+	// instead of holding the worker for the whole of timeout.
+	stallTimeout time.Duration
+
 	// workers is how many mirrors sync at once; 0, the default, means
 	// GOMAXPROCS as it is when the job runs, which follows the CPU limit
 	// of the server's cgroup.
@@ -169,10 +182,32 @@ type MirrorPull struct {
 	// syncLFS stores the LFS objects a mirror sync fetched pointers to:
 	// Backend.SyncRepoLFSObjects.
 	syncLFS func(ctx context.Context, repo proto.Repository, client backend.LFSClient) error
+
+	// recordSync records the outcome of a sync: Backend.RecordMirrorSync.
+	recordSync func(ctx context.Context, repo proto.Repository, syncErr error) error
+
+	// recordTimeout bounds recording one outcome. The record is made
+	// outside the sync's deadline and survives shutdown, so without a
+	// bound of its own a hung database would pin the worker and keep
+	// Cron.Shutdown waiting for it.
+	recordTimeout time.Duration
+
+	// slowMu guards slow, the IDs of the mirrors whose last sync ran out
+	// of time. Run starts them after the others, so the few mirrors that
+	// stall for the whole timeout do not take workers from the many that
+	// are quick while they wait.
+	slowMu sync.Mutex
+	slow   map[int64]struct{}
 }
+
+// mirrorRecordTimeout is the default MirrorPull.recordTimeout.
+const mirrorRecordTimeout = 30 * time.Second
 
 // mirrorSyncTimeout is the default MirrorPull.timeout.
 const mirrorSyncTimeout = time.Hour
+
+// mirrorStallTimeout is the default MirrorPull.stallTimeout.
+const mirrorStallTimeout = 5 * time.Minute
 
 // NewMirrorPull returns the mirror-pull job of the server with cfg and be,
 // logging to logger, or log.Default() when it is nil. A nil cfg or be is an
@@ -188,12 +223,16 @@ func NewMirrorPull(cfg *config.Config, be *backend.Backend, logger *log.Logger) 
 		logger = log.Default()
 	}
 	return &MirrorPull{
-		cfg:     cfg,
-		be:      be,
-		logger:  logger.WithPrefix("jobs.mirror"),
-		timeout: mirrorSyncTimeout,
-		runGit:  backend.RunRemoteGit,
-		syncLFS: be.SyncRepoLFSObjects,
+		cfg:          cfg,
+		be:           be,
+		logger:       logger.WithPrefix("jobs.mirror"),
+		timeout:      mirrorSyncTimeout,
+		stallTimeout: mirrorStallTimeout,
+		runGit:       backend.RunRemoteGit,
+		syncLFS:      be.SyncRepoLFSObjects,
+
+		recordSync:    be.RecordMirrorSync,
+		recordTimeout: mirrorRecordTimeout,
 	}, nil
 }
 
@@ -225,13 +264,18 @@ func (m *MirrorPull) Run(ctx context.Context) {
 		return
 	}
 
+	var mirrors []proto.Repository
+	for _, repo := range repos {
+		if repo.IsMirror() {
+			mirrors = append(mirrors, repo)
+		}
+	}
+	m.deprioritiseSlow(mirrors)
+
 	logger.Debug("updating mirror repos")
 	var g errgroup.Group
 	g.SetLimit(m.workerLimit())
-	for _, repo := range repos {
-		if !repo.IsMirror() {
-			continue
-		}
+	for _, repo := range mirrors {
 		// Go waits for a free slot, so the server may have begun to stop
 		// in the meantime.
 		if ctx.Err() != nil {
@@ -243,6 +287,45 @@ func (m *MirrorPull) Run(ctx context.Context) {
 		})
 	}
 	_ = g.Wait()
+}
+
+// deprioritiseSlow moves the mirrors whose last sync ran out of time behind
+// the others, keeping the order within each group.
+func (m *MirrorPull) deprioritiseSlow(mirrors []proto.Repository) {
+	m.slowMu.Lock()
+	defer m.slowMu.Unlock()
+	if len(m.slow) == 0 {
+		return
+	}
+	isSlow := func(r proto.Repository) bool {
+		_, ok := m.slow[r.ID()]
+		return ok
+	}
+	slices.SortStableFunc(mirrors, func(a, b proto.Repository) int {
+		switch sa, sb := isSlow(a), isSlow(b); {
+		case sa == sb:
+			return 0
+		case sa:
+			return 1
+		default:
+			return -1
+		}
+	})
+}
+
+// noteSyncTime remembers whether the sync of the mirror id ran out of time,
+// for the next run to order by.
+func (m *MirrorPull) noteSyncTime(id int64, timedOut bool) {
+	m.slowMu.Lock()
+	defer m.slowMu.Unlock()
+	if !timedOut {
+		delete(m.slow, id)
+		return
+	}
+	if m.slow == nil {
+		m.slow = map[int64]struct{}{}
+	}
+	m.slow[id] = struct{}{}
 }
 
 // workerLimit returns how many mirrors a run syncs at once: workers, or
@@ -274,7 +357,9 @@ func (m *MirrorPull) syncMirrorWorker(ctx context.Context, repo proto.Repository
 	if errors.Is(err, errNotMirror) || errors.Is(err, errReplaced) || ctx.Err() != nil {
 		return
 	}
-	if rerr := m.be.RecordMirrorSync(context.WithoutCancel(ctx), repo, err); rerr != nil {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.recordTimeout)
+	defer cancel()
+	if rerr := m.recordSync(rctx, repo, err); rerr != nil {
 		logger.Warn("failed to record the mirror sync", "repo", name, "err", rerr)
 	}
 }
@@ -313,9 +398,15 @@ func (m *MirrorPull) syncMirrorRepo(jobCtx context.Context, listed proto.Reposit
 	ctx, cancel := context.WithTimeout(jobCtx, m.timeout)
 	defer cancel()
 	defer func() {
-		if outOfTime(ctx, jobCtx, err) {
+		if errors.Is(err, errFetchStalled) {
+			m.noteSyncTime(listed.ID(), true)
+			logger.Warn("mirror sync stopped, the fetch made no progress", "repo", name, "stall_timeout", m.stallTimeout)
+		} else if outOfTime(ctx, jobCtx, err) {
+			m.noteSyncTime(listed.ID(), true)
 			logger.Warn("mirror sync stopped, it ran out of time", "repo", name, "timeout", m.timeout)
 			err = fmt.Errorf("the sync ran out of time after %v", m.timeout)
+		} else if err == nil {
+			m.noteSyncTime(listed.ID(), false)
 		}
 	}()
 
@@ -427,7 +518,16 @@ func (m *MirrorPull) syncMirrorRepo(jobCtx context.Context, listed proto.Reposit
 // run. Once ctx is done it starts no further fetch and returns ctx's error
 // without logging: the server is stopping, or the sync ran out of time.
 func (m *MirrorPull) fetchMirror(ctx context.Context, name, dir string, remotes []string, env []string) error {
-	err := m.syncMirror(ctx, dir, remotes, env)
+	fctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if m.stallTimeout > 0 {
+		go watchProgress(fctx, dir, m.stallTimeout, func() { cancel(errFetchStalled) })
+	}
+
+	err := m.syncMirror(fctx, dir, remotes, env)
+	if errors.Is(context.Cause(fctx), errFetchStalled) {
+		return fmt.Errorf("the fetch made no progress for %v: %w", m.stallTimeout, errFetchStalled)
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
@@ -435,4 +535,51 @@ func (m *MirrorPull) fetchMirror(ctx context.Context, name, dir string, remotes 
 		m.logger.Error("error syncing mirror", "repo", name, "err", err)
 	}
 	return err
+}
+
+// errFetchStalled is the error of a fetch stopped for making no progress.
+var errFetchStalled = errors.New("fetch stalled")
+
+// watchProgress calls stalled once the files under dir have neither grown nor
+// changed for stall, and returns when ctx is done or it has called stalled.
+// It samples a few times per stall period: the objects a fetch receives land
+// in the repository as it goes, so a transfer that is alive keeps changing
+// the sample.
+func watchProgress(ctx context.Context, dir string, stall time.Duration, stalled func()) {
+	tick := max(stall/5, time.Millisecond)
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	last, lastChange := dirSignature(dir), time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			if sig := dirSignature(dir); sig != last {
+				last, lastChange = sig, now
+			} else if now.Sub(lastChange) >= stall {
+				stalled()
+				return
+			}
+		}
+	}
+}
+
+// dirSignature summarises the files under dir by their count, sizes and
+// modification times; it differs between two samples whenever git wrote
+// anything in between.
+func dirSignature(dir string) [3]int64 {
+	var sig [3]int64
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			sig[0]++
+			sig[1] += info.Size()
+			sig[2] += info.ModTime().UnixNano()
+		}
+		return nil
+	})
+	return sig
 }

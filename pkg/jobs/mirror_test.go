@@ -864,6 +864,138 @@ func TestSyncMirrorWorkerAfterStop(t *testing.T) {
 	}
 }
 
+// A hung database must not pin the worker: recording the outcome gives up
+// after recordTimeout, even though the server is not stopping.
+func TestSyncMirrorWorkerRecordTimesOut(t *testing.T) {
+	t.Parallel()
+	ctx, cfg, be := newMirrorJobContext(t)
+	admin, err := be.User(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.CreateRepository(ctx, "m", admin, proto.RepositoryOptions{Mirror: true}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cfg.DataPath, "repos", "m.git")
+	runGit(t, dir, "config", "remote.origin.url", "ssh://upstream.example/m")
+	var logs syncBuffer
+	m := newTestMirrorPull(t, cfg, be, &logs)
+	m.runGit = func(context.Context, string, []string, ...string) error { return nil }
+	m.recordTimeout = 50 * time.Millisecond
+	m.recordSync = func(ctx context.Context, _ proto.Repository, _ error) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	repo, err := be.Repository(ctx, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		m.syncMirrorWorker(ctx, repo)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the worker is stuck recording the sync")
+	}
+	if !strings.Contains(logs.String(), "failed to record") {
+		t.Errorf("record failure not logged: %q", logs.String())
+	}
+}
+
+// A mirror whose last sync ran out of time starts after the others, until a
+// sync of it succeeds.
+func TestMirrorPullDeprioritisesSlowMirrors(t *testing.T) {
+	t.Parallel()
+	ctx, cfg, be := newMirrorJobContext(t)
+	if reason := be.ImportsDisabledReason(context.Background()); reason != "" {
+		t.Skipf("mirror syncs are disabled here: %s", reason)
+	}
+	admin, err := be.User(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newTestMirrorPull(t, cfg, be, io.Discard)
+	m.workers = 1
+	m.recordSync = func(context.Context, proto.Repository, error) error { return nil }
+
+	dirs := map[string]string{}
+	for _, name := range []string{"a-slow", "b", "c"} {
+		r, err := be.CreateRepository(ctx, name, admin, proto.RepositoryOptions{Mirror: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(cfg.DataPath, "repos", name+".git")
+		runGit(t, dir, "config", "remote.origin.url", "ssh://upstream.example/"+name)
+		dirs[dir] = name
+		if name == "a-slow" {
+			m.noteSyncTime(r.ID(), true)
+		}
+	}
+
+	var order []string
+	m.runGit = func(_ context.Context, dir string, _ []string, _ ...string) error {
+		order = append(order, dirs[dir])
+		return nil
+	}
+	m.Run(ctx)
+
+	if len(order) != 3 || order[2] != "a-slow" {
+		t.Errorf("sync order %v, want a-slow last", order)
+	}
+
+	order = nil
+	m.Run(ctx)
+	if len(order) != 3 || order[0] != "a-slow" {
+		t.Errorf("sync order after a good sync %v, want a-slow back in listing order", order)
+	}
+}
+
+// A fetch that writes nothing for stallTimeout is stopped and recorded as
+// failed long before the sync's own timeout, so a stalled git:// remote does
+// not hold a worker for the whole of it; one that keeps writing is not.
+func TestFetchMirrorStall(t *testing.T) {
+	t.Parallel()
+	_, cfg, be := newMirrorJobContext(t)
+	m := newTestMirrorPull(t, cfg, be, io.Discard)
+	m.stallTimeout = 100 * time.Millisecond
+
+	dir := t.TempDir()
+	m.runGit = func(ctx context.Context, _ string, _ []string, _ ...string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	start := time.Now()
+	err := m.fetchMirror(context.Background(), "m", dir, []string{"origin"}, nil)
+	if !errors.Is(err, errFetchStalled) {
+		t.Fatalf("stalled fetch: err = %v, want errFetchStalled", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("stalled fetch held the worker for %v", time.Since(start))
+	}
+
+	// A transfer that keeps writing outlives several stall periods.
+	m.runGit = func(ctx context.Context, dir string, _ []string, _ ...string) error {
+		for i := range 10 {
+			if err := os.WriteFile(filepath.Join(dir, "pack"), []byte(strings.Repeat("x", i+1)), 0o644); err != nil {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(60 * time.Millisecond):
+			}
+		}
+		return nil
+	}
+	if err := m.fetchMirror(context.Background(), "m", dir, []string{"origin"}, nil); err != nil {
+		t.Errorf("progressing fetch: err = %v, want nil", err)
+	}
+}
+
 // syncBuffer is a bytes.Buffer safe for concurrent use.
 type syncBuffer struct {
 	mu  sync.Mutex
