@@ -76,11 +76,16 @@ func (t *Tree) BlobByIndex(index string) (*Blob, error) {
 		return nil, err
 	}
 
+	blobID, err := NewIDFromString(id)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Blob{
 		TreeEntry: &TreeEntry{
 			mode:   EntryBlob,
 			typ:    ObjectBlob,
-			id:     MustIDFromString(id),
+			id:     blobID,
 			parent: t,
 		},
 	}, nil

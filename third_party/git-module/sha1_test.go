@@ -5,6 +5,7 @@
 package git
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -105,4 +106,20 @@ func TestNewIDFromString(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "fcf7087e732bfe3c25328248a9bf8c3ccd85bed4", sha.String())
 	assert.Len(t, sha.Bytes(), 20)
+}
+
+func TestNewIDFromStringNotHex(t *testing.T) {
+	sha, err := NewIDFromString(strings.Repeat("zz", 20))
+	assert.Error(t, err)
+	assert.Nil(t, sha)
+}
+
+// A truncated SHA-256 must not pass as a SHA-1 ID.
+func TestMustIDPanicsOnInvalid(t *testing.T) {
+	assert.Panics(t, func() { MustIDFromString(sha256ID[:62]) })
+	assert.Panics(t, func() { MustIDFromString(strings.Repeat("zz", 20)) })
+	assert.Panics(t, func() { MustIDFromString("") })
+	assert.Panics(t, func() { MustID(make([]byte, 31)) })
+	assert.NotPanics(t, func() { MustIDFromString(sha256ID) })
+	assert.NotPanics(t, func() { MustID(make([]byte, 20)) })
 }
