@@ -71,11 +71,90 @@ func RunRemoteGitLimited(ctx context.Context, dir string, env []string, watch st
 		defer cancel(nil)
 		go watchSize(ctx, watch, limit, func() { cancel(ErrRemoteTooLarge) })
 	}
+	var before map[string]struct{}
+	if dir != "" {
+		before = tempPackEntries(dir)
+	}
 	err := runRemoteGit(ctx, dir, env, args...)
+	if err != nil && dir != "" {
+		removeLeftTempPacks(dir, before, time.Now().Add(-staleTempPackAge))
+	}
 	if err != nil && errors.Is(context.Cause(ctx), ErrRemoteTooLarge) {
 		return fmt.Errorf("%w (%d bytes): %w", ErrRemoteTooLarge, limit, err)
 	}
 	return err
+}
+
+// staleTempPackAge is how long a temporary pack file that was already there
+// when a git command started must have gone unwritten before the command,
+// should it fail, removes it.
+//
+// A fetch that was stopped, by a timeout, by the size limit or by a kill after
+// SIGTERM was ignored, leaves the pack it was receiving behind as
+// objects/pack/tmp_pack_*, and nothing else ever removes it. The files the
+// failed command itself left are told apart by not having been there before
+// it started (see removeLeftTempPacks). Older ones, from a command that was
+// stopped in a way that never got here, are taken as left behind once they
+// have been quiet this long, since git gives up on a remote that stops
+// sending well before then.
+const staleTempPackAge = 2 * time.Minute
+
+// tempPackEntries returns the paths of what a git that was stopped leaves in
+// the repository at dir: temporary pack files in objects/pack, and
+// quarantine directories (objects/incoming-*).
+func tempPackEntries(dir string) map[string]struct{} {
+	objects := filepath.Join(dir, "objects")
+	found := make(map[string]struct{})
+	packs, _ := os.ReadDir(filepath.Join(objects, "pack"))
+	for _, e := range packs {
+		name := e.Name()
+		temp := strings.HasPrefix(name, "tmp_pack_") || strings.HasPrefix(name, "tmp_idx_") || strings.HasPrefix(name, "tmp_rev_")
+		if !e.IsDir() && temp {
+			found[filepath.Join(objects, "pack", name)] = struct{}{}
+		}
+	}
+	incoming, _ := filepath.Glob(filepath.Join(objects, "incoming-*"))
+	for _, d := range incoming {
+		found[d] = struct{}{}
+	}
+	return found
+}
+
+// removeLeftTempPacks removes the temporary pack files and quarantine
+// directories a git that failed in the repository at dir left behind: all
+// that is not in before, what was there when it started, and from before
+// what has not been modified since cutoff. What was there before and is
+// recent may belong to another git writing into the repository, and stays.
+// Nothing here is fatal, so errors are ignored.
+func removeLeftTempPacks(dir string, before map[string]struct{}, cutoff time.Time) {
+	for path := range tempPackEntries(dir) {
+		if _, old := before[path]; old && !newestModTime(path).Before(cutoff) {
+			continue
+		}
+		os.RemoveAll(path) //nolint:errcheck
+	}
+}
+
+// newestModTime returns the latest modification time of the files under dir,
+// or of dir itself when it holds none: a directory's own time moves whenever
+// something is created in it, which is not a sign that anything is writing.
+func newestModTime(dir string) time.Time {
+	var newest time.Time
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	if newest.IsZero() {
+		if info, err := os.Stat(dir); err == nil {
+			return info.ModTime()
+		}
+	}
+	return newest
 }
 
 // watchSize calls exceeded once the files under dir add up to more than

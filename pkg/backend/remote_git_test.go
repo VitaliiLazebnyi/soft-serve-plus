@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // The error names the command, whose remote URL can carry credentials, as
@@ -240,5 +241,65 @@ func TestRunRemoteGitIgnoresAccountConfig(t *testing.T) {
 	}
 	if gotAuth.Load() {
 		t.Error("credentials from the account's .netrc or helper were sent")
+	}
+}
+
+// A git command that fails in a repository leaves no stale temporary packs
+// behind, and does not touch what another git may be writing.
+func TestRunRemoteGitRemovesStaleTempPacks(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "repo.git")
+	if out, err := exec.CommandContext(t.Context(), "git", "init", "--bare", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	packDir := filepath.Join(dir, "objects", "pack")
+	old := time.Now().Add(-time.Hour)
+	write := func(path string, mtime time.Time) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := []string{
+		filepath.Join(packDir, "tmp_pack_aaa"),
+		filepath.Join(packDir, "tmp_idx_aaa"),
+		filepath.Join(dir, "objects", "incoming-abc", "pack", "tmp_pack_bbb"),
+	}
+	for _, p := range stale {
+		write(p, old)
+	}
+	keep := []string{
+		filepath.Join(packDir, "tmp_pack_fresh"),
+		filepath.Join(packDir, "pack-1.pack"),
+	}
+	write(keep[0], time.Now())
+	write(keep[1], old)
+
+	if err := RunRemoteGit(t.Context(), dir, nil, "fetch", "--no-such-option"); err == nil {
+		t.Fatal("RunRemoteGit succeeded, want an error")
+	}
+	for _, p := range stale {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s still exists (err %v)", p, err)
+		}
+	}
+	for _, p := range keep {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+
+	// A command that succeeds leaves them alone.
+	write(stale[0], old)
+	if err := RunRemoteGit(t.Context(), dir, nil, "rev-parse", "--git-dir"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale[0]); err != nil {
+		t.Errorf("removed after success: %v", err)
 	}
 }
