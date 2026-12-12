@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -20,13 +21,33 @@ type logWriter struct {
 var (
 	_ http.ResponseWriter = (*logWriter)(nil)
 	_ http.Flusher        = (*logWriter)(nil)
+	_ io.ReaderFrom       = (*logWriter)(nil)
 )
+
+// writerOnly hides a writer's io.ReaderFrom, so io.Copy through it uses the
+// writer's Write.
+type writerOnly struct {
+	io.Writer
+}
 
 // Write implements http.ResponseWriter.
 func (r *logWriter) Write(p []byte) (int, error) {
 	written, err := r.ResponseWriter.Write(p)
 	r.bytes += int64(written)
 	return written, err
+}
+
+// ReadFrom implements io.ReaderFrom. It hands src to the underlying writer's
+// ReadFrom when it has one, so the server can send a file with sendfile
+// instead of copying it through a buffer, and counts what was sent.
+func (r *logWriter) ReadFrom(src io.Reader) (int64, error) {
+	rf, ok := r.ResponseWriter.(io.ReaderFrom)
+	if !ok {
+		return io.Copy(writerOnly{r}, src)
+	}
+	n, err := rf.ReadFrom(src)
+	r.bytes += n
+	return n, err
 }
 
 // WriteHeader records code for the request log. A handler that never calls
