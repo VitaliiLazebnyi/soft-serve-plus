@@ -183,9 +183,9 @@ http:
   # A value of 0 means no timeout.
   idle_timeout: 60
 
-  # The maximum number of git and LFS requests served at once, in total and
-  # from one client address (one IPv4 address or one IPv6 /64). Requests
-  # over a limit get 503 Service Unavailable. A value of 0 means no limit.
+  # The maximum number of git, LFS and go get requests served at once, in
+  # total and from one client address (one IPv4 address or one IPv6 /64).
+  # Requests over a limit get 503 Service Unavailable. A value of 0 means no limit.
   # Loopback clients (127.0.0.0/8, ::1) have no per-address limit, so a
   # reverse proxy on the same host is bound only by max_connections. Behind
   # a reverse proxy that connects from a non-loopback address, such as

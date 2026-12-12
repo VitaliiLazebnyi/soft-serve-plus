@@ -181,7 +181,11 @@ func withParams(next http.Handler) http.Handler {
 func (s *server) gitController(r *mux.Router) {
 	basePrefix := "/{repo:.*}"
 
-	goGet := withParams(s.withCaller(s.goGetHandler))
+	// go get requests are anonymous and each walks several repository
+	// lookups, so they take a slot of the request limits like the git routes.
+	goGet := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.limits.serve(w, r, false, s.logger, withParams(s.withCaller(s.goGetHandler)))
+	}))
 
 	// The dumb protocol is not served. Its requests get a fixed answer that
 	// does not depend on the repository, so they are refused before anything

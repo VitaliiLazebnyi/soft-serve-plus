@@ -394,9 +394,9 @@ http:
   # A value of 0 means no timeout.
   idle_timeout: 60
 
-  # The maximum number of git and LFS requests served at once, in total and
-  # from one client address (one IPv4 address or one IPv6 /64). Requests
-  # over a limit get 503 Service Unavailable. A value of 0 means no limit.
+  # The maximum number of git, LFS and go get requests served at once, in
+  # total and from one client address (one IPv4 address or one IPv6 /64).
+  # Requests over a limit get 503 Service Unavailable. A value of 0 means no limit.
   # Loopback clients (127.0.0.0/8, ::1) have no per-address limit, so a
   # reverse proxy on the same host is bound only by max_connections. Behind
   # a reverse proxy that connects from a non-loopback address, such as
@@ -874,7 +874,8 @@ balancers, Kubernetes probes and the image's health check (see
 
 - `/livez`: `200` while the HTTP server is running;
 - `/readyz`: `200` when the database also answers a ping, `503` when it
-  does not.
+  does not. The ping's result is reused for a second, so probes do not
+  each take a database connection.
 
 #### Stopping the server
 
