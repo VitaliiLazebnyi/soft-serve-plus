@@ -4,6 +4,7 @@ package selector
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -37,7 +38,10 @@ type ItemDelegate interface {
 
 // zoneDelegate marks each rendered item with a mouse zone ID that is unique
 // to its selector, so that item IDs (file names, repository names, …) cannot
-// collide with the zone IDs of other components.
+// collide with the zone IDs of other components. The ID is the row's slot on
+// its page, not the item's ID: the zone manager never forgets an ID, so IDs
+// derived from items (commit hashes, file names of up to ~4 KiB) would pile
+// up for as long as a client keeps paging.
 type zoneDelegate struct {
 	ItemDelegate
 	common *common.Common
@@ -46,14 +50,22 @@ type zoneDelegate struct {
 
 // Render implements list.ItemDelegate.
 func (d zoneDelegate) Render(w io.Writer, m list.Model, index int, listItem list.Item) {
-	item, ok := listItem.(IdentifiableItem)
-	if !ok {
+	if _, ok := listItem.(IdentifiableItem); !ok {
 		d.ItemDelegate.Render(w, m, index, listItem)
 		return
 	}
 	var b strings.Builder
 	d.ItemDelegate.Render(&b, m, index, listItem)
-	fmt.Fprint(w, d.common.Zone.Mark(d.prefix+item.ID(), b.String())) //nolint:errcheck
+	fmt.Fprint(w, d.common.Zone.Mark(zoneID(d.prefix, m.Paginator.PerPage, index), b.String())) //nolint:errcheck
+}
+
+// zoneID returns the zone ID of the row at index among the visible items,
+// given how many rows a page holds.
+func zoneID(prefix string, perPage, index int) string {
+	if perPage > 0 {
+		index %= perPage
+	}
+	return prefix + strconv.Itoa(index)
 }
 
 // SelectMsg is a message that is sent when an item is selected.
@@ -186,10 +198,15 @@ func (s *Selector) Update(msg tea.Msg) tea.Cmd {
 			// Index() and Select() count from the start of the filtered
 			// list, so look up the clicked item among the visible ones.
 			curIdx := s.list.Index()
-			for i, item := range s.list.VisibleItems() {
-				item, _ := item.(IdentifiableItem)
+			// Only the current page is rendered, so only its rows have
+			// zones.
+			visible := s.list.VisibleItems()
+			perPage := s.list.Paginator.PerPage
+			start, end := s.list.Paginator.GetSliceBounds(len(visible))
+			for i := start; i < end; i++ {
+				item, _ := visible[i].(IdentifiableItem)
 				// Check each item to see if it's in bounds.
-				if item != nil && s.common.Zone.Get(s.zonePrefix+item.ID()).InBounds(msg) {
+				if item != nil && s.common.Zone.Get(zoneID(s.zonePrefix, perPage, i)).InBounds(msg) {
 					if i == curIdx {
 						selectItem = true
 					} else {
