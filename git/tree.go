@@ -362,7 +362,7 @@ func parseLsTreeRecord(rec []byte) (*TreeEntry, error) {
 	if string(typ) != string(m.typ) {
 		return bad(fmt.Sprintf("type %q for mode %s", typ, mode))
 	}
-	if !isFullHexID(id) {
+	if !IsObjectID(string(id)) {
 		return bad("a malformed object ID")
 	}
 	e := &TreeEntry{mode: m.mode, typ: m.typ, id: string(id), name: string(name)}
@@ -381,20 +381,6 @@ func parseLsTreeRecord(rec []byte) (*TreeEntry, error) {
 		return bad(fmt.Sprintf("size %q for a %s", size, typ))
 	}
 	return e, nil
-}
-
-// isFullHexID reports whether id is a full-length SHA-1 or SHA-256 object ID
-// in lower-case hex, as git prints it.
-func isFullHexID(id []byte) bool {
-	if len(id) != 40 && len(id) != 64 {
-		return false
-	}
-	for _, c := range id {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 const sniffLen = 8000

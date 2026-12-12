@@ -152,18 +152,3 @@ func TestNewPushRefsTightensDirectory(t *testing.T) {
 		t.Errorf("push refs directory mode %v, want 0700", fi.Mode().Perm())
 	}
 }
-
-func TestIsObjectID(t *testing.T) {
-	for s, want := range map[string]bool{
-		strings.Repeat("0", 40): true,
-		strings.Repeat("f", 64): true,
-		strings.Repeat("F", 40): false,
-		strings.Repeat("0", 39): false,
-		strings.Repeat("g", 40): false,
-		"":                      false,
-	} {
-		if got := isObjectID(s); got != want {
-			t.Errorf("isObjectID(%q) = %v, want %v", s, got, want)
-		}
-	}
-}

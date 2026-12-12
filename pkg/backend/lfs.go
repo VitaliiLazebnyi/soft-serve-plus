@@ -2,7 +2,6 @@ package backend
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -175,7 +174,7 @@ func refTips(ctx context.Context, r *git.Repository) ([]string, error) {
 	// A detached HEAD, which git clone --mirror copies, can reach commits
 	// no ref does. An unborn HEAD doesn't resolve and adds nothing.
 	if head, err := gitm.NewCommandWithContext(ctx, "rev-parse", "-q", "--verify", "HEAD").RunInDir(r.Path); err == nil {
-		if id := strings.TrimSpace(string(head)); isObjectID(id) {
+		if id := strings.TrimSpace(string(head)); git.IsObjectID(id) {
 			tips = append(tips, id)
 		}
 	}
@@ -204,7 +203,7 @@ func readScannedRefs(file string) ([]string, time.Time) {
 				return nil, time.Time{}
 			}
 			fullScan = time.Unix(sec, 0)
-		case isObjectID(line):
+		case git.IsObjectID(line):
 			tips = append(tips, line)
 		default:
 			return nil, time.Time{}
@@ -240,15 +239,6 @@ func writeScannedRefs(file string, tips []string, fullScan time.Time) error {
 		return err
 	}
 	return os.Rename(f.Name(), file)
-}
-
-// isObjectID reports whether s is a sha1 or sha256 object id.
-func isObjectID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
 }
 
 // lfsLookupChunk is how many pointers are looked up in the database at once.
