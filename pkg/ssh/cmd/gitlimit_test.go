@@ -31,27 +31,27 @@ func TestGitLimiterPerAddress(t *testing.T) {
 	l := newGitLimiter(10, 2)
 	a, b := sessionFrom("192.0.2.1"), sessionFrom("192.0.2.2")
 
-	r1, err := l.acquire(a)
+	r1, err := l.acquire(a, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.acquire(a); err != nil {
+	if _, err := l.acquire(a, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.acquire(a); !errors.Is(err, errTooManyGitProcesses) {
+	if _, err := l.acquire(a, false); !errors.Is(err, errTooManyGitProcesses) {
 		t.Fatalf("third process of one address: err = %v, want %v", err, errTooManyGitProcesses)
 	}
 	// Another address is not held back by the first.
-	if _, err := l.acquire(b); err != nil {
+	if _, err := l.acquire(b, false); err != nil {
 		t.Fatal(err)
 	}
 	// A release frees a place, once however often it is called.
 	r1()
 	r1()
-	if _, err := l.acquire(a); err != nil {
+	if _, err := l.acquire(a, false); err != nil {
 		t.Fatalf("after a release: %v", err)
 	}
-	if _, err := l.acquire(a); !errors.Is(err, errTooManyGitProcesses) {
+	if _, err := l.acquire(a, false); !errors.Is(err, errTooManyGitProcesses) {
 		t.Fatalf("a repeated release freed two places: err = %v", err)
 	}
 }
@@ -59,19 +59,19 @@ func TestGitLimiterPerAddress(t *testing.T) {
 func TestGitLimiterTotal(t *testing.T) {
 	t.Parallel()
 	l := newGitLimiter(2, 0)
-	if _, err := l.acquire(sessionFrom("192.0.2.1")); err != nil {
+	if _, err := l.acquire(sessionFrom("192.0.2.1"), false); err != nil {
 		t.Fatal(err)
 	}
 	// Without a session only the total counts.
-	release, err := l.acquire(context.Background())
+	release, err := l.acquire(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.acquire(sessionFrom("192.0.2.9")); !errors.Is(err, errTooManyGitProcesses) {
+	if _, err := l.acquire(sessionFrom("192.0.2.9"), false); !errors.Is(err, errTooManyGitProcesses) {
 		t.Fatalf("err = %v, want %v", err, errTooManyGitProcesses)
 	}
 	release()
-	if _, err := l.acquire(sessionFrom("192.0.2.9")); err != nil {
+	if _, err := l.acquire(sessionFrom("192.0.2.9"), false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -80,7 +80,7 @@ func TestGitLimiterZeroMeansNoLimit(t *testing.T) {
 	t.Parallel()
 	l := newGitLimiter(0, 0)
 	for range 100 {
-		if _, err := l.acquire(sessionFrom("192.0.2.1")); err != nil {
+		if _, err := l.acquire(sessionFrom("192.0.2.1"), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -136,5 +136,95 @@ func TestUploadPackRefusedOverGitProcessLimit(t *testing.T) {
 	}
 	if err := runGit(adminCtx, (*Commands).GitUploadPackCommand, "repo"); errors.Is(err, errTooManyGitProcesses) {
 		t.Fatalf("after the first ended: err = %v, want a place", err)
+	}
+}
+
+// Anonymous sessions may not take the quarter of each limit kept for
+// accounts, so a flood of them cannot lock the accounts out.
+func TestGitLimiterKeepsPlacesForAccounts(t *testing.T) {
+	t.Parallel()
+	l := newGitLimiter(8, 4)
+	a := sessionFrom("192.0.2.1")
+	// 4 per address, 1 of them kept: 3 anonymous.
+	for range 3 {
+		if _, err := l.acquire(a, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := l.acquire(a, true); !errors.Is(err, errTooManyGitProcesses) {
+		t.Fatalf("fourth anonymous session of an address: err = %v, want %v", err, errTooManyGitProcesses)
+	}
+	if _, err := l.acquire(a, false); err != nil {
+		t.Fatalf("account after the anonymous ones filled their share: %v", err)
+	}
+
+	// 8 in total, 2 of them kept: 6 anonymous at most, 3 of them running.
+	for range 2 {
+		if _, err := l.acquire(sessionFrom("192.0.2.2"), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := l.acquire(sessionFrom("192.0.2.3"), true); !errors.Is(err, errTooManyGitProcesses) {
+		t.Fatalf("anonymous session over the total's share: err = %v, want %v", err, errTooManyGitProcesses)
+	}
+	if _, err := l.acquire(sessionFrom("192.0.2.3"), false); err != nil {
+		t.Fatalf("account over the anonymous share of the total: %v", err)
+	}
+}
+
+// Loopback is where a proxy on the same host connects from; it only counts
+// towards the total, as for HTTP and the git daemon.
+func TestGitLimiterLoopbackExemptFromPerAddress(t *testing.T) {
+	t.Parallel()
+	l := newGitLimiter(100, 2)
+	for _, ip := range []string{"127.0.0.1", "::1", "::ffff:127.0.0.1"} {
+		for range 5 {
+			if _, err := l.acquire(sessionFrom(ip), false); err != nil {
+				t.Fatalf("%s: %v", ip, err)
+			}
+		}
+	}
+	if l.total != 15 {
+		t.Fatalf("total = %d, want loopback sessions to count towards it", l.total)
+	}
+	if len(l.perIP) != 0 {
+		t.Fatalf("perIP = %v, want loopback not counted per address", l.perIP)
+	}
+}
+
+// A git service whose client sends nothing is ended after
+// ssh.git_idle_timeout and gives its place back, even though the session
+// itself is still open.
+func TestUploadPackIdleEnds(t *testing.T) {
+	t.Parallel()
+	ctx, be := newTestCommands(t, func(c *config.Config) {
+		c.SSH.MaxGitProcesses = 1
+		c.SSH.GitIdleTimeout = 1
+	}, nil, nil)
+	adminCtx := withUser(t, ctx, be, "boss", true)
+	if _, err := be.CreateRepository(adminCtx, "repo", proto.UserFromContext(adminCtx), proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	stdin, stdinW := io.Pipe()
+	defer stdinW.Close() //nolint: errcheck
+	c := cmdsOf(adminCtx).GitUploadPackCommand()
+	c.SilenceUsage, c.SilenceErrors = true, true
+	c.SetIn(stdin)
+	c.SetOut(io.Discard)
+	c.SetErr(io.Discard)
+	c.SetArgs([]string{"repo"})
+	errc := make(chan error, 1)
+	go func() { errc <- c.ExecuteContext(adminCtx) }()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, errGitIdle) {
+			t.Fatalf("err = %v, want %v", err, errGitIdle)
+		}
+	case <-time.After(gitTestTimeout):
+		t.Fatal("an idle upload-pack was not ended")
+	}
+	if err := runGit(adminCtx, (*Commands).GitUploadPackCommand, "repo"); errors.Is(err, errTooManyGitProcesses) {
+		t.Fatalf("after the idle one ended: err = %v, want a place", err)
 	}
 }

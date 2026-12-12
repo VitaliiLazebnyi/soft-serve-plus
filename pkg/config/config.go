@@ -104,6 +104,11 @@ type SSHConfig struct {
 	// no limit.
 	MaxGitProcessesPerIP int `env:"MAX_GIT_PROCESSES_PER_IP" yaml:"max_git_processes_per_ip"`
 
+	// GitIdleTimeout is the number of seconds a git service over SSH may go
+	// without the client sending, or the service writing, a byte before it
+	// is ended. Keepalives do not count. Zero means no limit.
+	GitIdleTimeout int `env:"GIT_IDLE_TIMEOUT" yaml:"git_idle_timeout"`
+
 	// PublicKeyAuthAlgorithms lists the signature algorithms the SSH server
 	// accepts for client public key authentication. When empty,
 	// DefaultSSHPublicKeyAuthAlgorithms is used.
@@ -465,6 +470,7 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_SSH_MAX_CONNECTIONS_PER_IP=%d", c.SSH.MaxConnectionsPerIP),
 		fmt.Sprintf("SOFT_SERVE_SSH_MAX_GIT_PROCESSES=%d", c.SSH.MaxGitProcesses),
 		fmt.Sprintf("SOFT_SERVE_SSH_MAX_GIT_PROCESSES_PER_IP=%d", c.SSH.MaxGitProcessesPerIP),
+		fmt.Sprintf("SOFT_SERVE_SSH_GIT_IDLE_TIMEOUT=%d", c.SSH.GitIdleTimeout),
 		fmt.Sprintf("SOFT_SERVE_SSH_PUBLIC_KEY_AUTH_ALGORITHMS=%s", strings.Join(c.SSH.PublicKeyAuthAlgorithms, ",")),
 		fmt.Sprintf("SOFT_SERVE_GIT_ENABLED=%t", c.Git.Enabled),
 		fmt.Sprintf("SOFT_SERVE_GIT_LISTEN_ADDR=%s", c.Git.ListenAddr),
@@ -1063,6 +1069,7 @@ func DefaultConfig() *Config {
 			MaxConnectionsPerIP:         32,
 			MaxGitProcesses:             64,
 			MaxGitProcessesPerIP:        16,
+			GitIdleTimeout:              300,
 		},
 		Git: GitConfig{
 			Enabled:             true,
@@ -1314,6 +1321,7 @@ func (c *Config) checkNotNegative() error {
 		{"ssh.max_connections_per_ip", int64(c.SSH.MaxConnectionsPerIP), noLimit},
 		{"ssh.max_git_processes", int64(c.SSH.MaxGitProcesses), noLimit},
 		{"ssh.max_git_processes_per_ip", int64(c.SSH.MaxGitProcessesPerIP), noLimit},
+		{"ssh.git_idle_timeout", int64(c.SSH.GitIdleTimeout), noTimeout},
 	} {
 		if v.value < 0 {
 			return fmt.Errorf("%s: %d is negative; %s", v.name, v.value, v.zero)
