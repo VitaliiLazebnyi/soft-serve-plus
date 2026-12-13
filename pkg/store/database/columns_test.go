@@ -32,7 +32,7 @@ func TestColumnListsMatchModels(t *testing.T) {
 		{models.Repo{}, "repos", repoColumns, repoColumnsQualified, nil},
 		{models.User{}, "users", userColumns, userColumnsQualified, nil},
 		{models.Webhook{}, "webhooks", webhookColumns, webhookColumnsQualified, nil},
-		{models.WebhookEvent{}, "webhook_events", webhookEventColumns, "", nil},
+		{models.WebhookEvent{}, "webhook_events", webhookEventColumns, webhookEventColumnsQualified, nil},
 		{models.WebhookDelivery{}, "webhook_deliveries", webhookDeliveryColumns, "", nil},
 	} {
 		rt := reflect.TypeOf(tc.model)

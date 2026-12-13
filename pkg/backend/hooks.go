@@ -136,21 +136,31 @@ type pushSubscribers map[webhook.Event][]models.Webhook
 // each ref.
 var pushEvents = []webhook.Event{webhook.EventBranchTagCreate, webhook.EventBranchTagDelete, webhook.EventPush}
 
+// eventInts returns evs as the ints the store takes.
+func eventInts(evs []webhook.Event) []int {
+	ints := make([]int, len(evs))
+	for i, ev := range evs {
+		ints[i] = int(ev)
+	}
+	return ints
+}
+
 // queuePushEvents queues the webhook events of a push to repo on the
 // delivery queue, as one job that sends them in order. The subscribers are
 // read once, and a push to a repository without any sends nothing and
 // builds no payload.
 func (d *Backend) queuePushEvents(ctx context.Context, repo proto.Repository, user proto.User, refs []hooks.HookArg) {
+	// One query reads the subscribers of all the events. Its rows come by
+	// webhook, so each event's list keeps the webhook order.
+	rows, err := d.store.GetWebhookSubscriptionsByRepoIDWhereEvent(ctx, d.db, repo.ID(), eventInts(pushEvents))
+	if err != nil {
+		d.logger.Error("push webhook events not sent: reading the subscribers failed", "repo", repo.Name(), "err", err)
+		return
+	}
 	subs := pushSubscribers{}
-	for _, ev := range pushEvents {
-		whs, err := d.store.GetWebhooksByRepoIDWhereEvent(ctx, d.db, repo.ID(), []int{int(ev)})
-		if err != nil {
-			d.logger.Error("push webhook events not sent: reading the subscribers failed", "repo", repo.Name(), "event", ev, "err", err)
-			return
-		}
-		if len(whs) > 0 {
-			subs[ev] = whs
-		}
+	for _, r := range rows {
+		ev := webhook.Event(r.Event)
+		subs[ev] = append(subs[ev], r.Webhook)
 	}
 	if len(subs) == 0 {
 		return
