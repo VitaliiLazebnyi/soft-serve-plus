@@ -662,3 +662,61 @@ func (b *syncBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+// An HTTP push holds the push gate while it runs, as an SSH push does, so a
+// failed SSH push-to-create of the same name cannot remove the repository
+// under it.
+func TestHTTPPushHoldsPushGate(t *testing.T) {
+	t.Parallel()
+	f := newOracleFixture(t)
+	ownerCtx := proto.WithUserContext(f.ctx, f.owner)
+	token, err := f.be.CreateAccessToken(f.ctx, f.owner, "t", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := f.be.CreateRepository(ownerCtx, "gated", f.owner, proto.RepositoryOptions{Private: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var removed bool
+	var removeErr error
+	s := f.env.server(t)
+	router := mux.NewRouter()
+	router.Handle("/{repo:.*}/info/refs", gitRoute{
+		method: []string{http.MethodGet},
+		handler: func(_ *server, w http.ResponseWriter, _ *http.Request, _ *gitRequest) {
+			// What a failed SSH push-to-create runs, while this push runs.
+			removed, removeErr = f.be.RemovePushCreatedRepository(f.ctx, f.owner, created)
+			w.WriteHeader(http.StatusNoContent)
+		},
+		path:    "/info/refs",
+		service: true,
+		server:  s,
+	})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/gated.git/info/refs?service=git-receive-pack", nil)
+	req.Header.Set("Authorization", "Token "+token)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("code = %v, want %v", w.Code, http.StatusNoContent)
+	}
+	if removeErr != nil {
+		t.Fatal(removeErr)
+	}
+	if removed {
+		t.Fatal("RemovePushCreatedRepository removed the repository under a running HTTP push")
+	}
+	if !f.exists("gated") {
+		t.Fatal("not true: f.exists(\"gated\")")
+	}
+
+	// The gate is released once the request is over.
+	removed, err = f.be.RemovePushCreatedRepository(f.ctx, f.owner, created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !removed {
+		t.Fatal("the gate was still held after the push ended")
+	}
+}
