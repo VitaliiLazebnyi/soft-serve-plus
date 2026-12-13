@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2775,6 +2776,9 @@ func TestValidateRejectsUnusableValues(t *testing.T) {
 		{"git idle timeout overflows", func(c *Config) { c.Git.IdleTimeout = 10000000000 }, "git.idle_timeout"},
 		{"http max timeout overflows", func(c *Config) { c.HTTP.MaxTimeout = 10000000000 }, "http.max_timeout"},
 		{"http idle timeout overflows", func(c *Config) { c.HTTP.IdleTimeout = 10000000000 }, "http.idle_timeout"},
+		{"max push size largest", func(c *Config) { c.MaxPushSize = maxByteSize }, ""},
+		{"max push size overflows", func(c *Config) { c.MaxPushSize = math.MaxInt64 }, "max_push_size"},
+		{"lfs max object size overflows", func(c *Config) { c.LFS.MaxObjectSize = math.MaxInt64 }, "lfs.max_object_size"},
 		{"timeouts zero", func(c *Config) {
 			c.SSH.MaxTimeout, c.SSH.IdleTimeout, c.Git.MaxTimeout, c.Git.IdleTimeout = 0, 0, 0, 0
 		}, ""},

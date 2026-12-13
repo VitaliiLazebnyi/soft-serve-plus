@@ -293,7 +293,8 @@ lfs:
   # The largest LFS object, in bytes, that an upload may have, over HTTP and
   # SSH; a larger one is refused. Objects a repository import (--lfs) or a
   # mirror sync would download are held to it too: one whose pointer declares
-  # more is skipped and logged. 0 means no limit. The default is 5 GiB.
+  # more is skipped and logged. 0 means no limit. A value over 1 PiB is refused
+  # at startup. The default is 5 GiB.
   max_object_size: 5368709120
 
 # Cron job configuration
@@ -363,8 +364,8 @@ webhook:
 # as receive.maxInputSize, and a gzip-compressed HTTP push is bounded by it
 # after decompression. A larger push is refused. It also caps the size of a
 # repository that "repo import" clones and that a pull mirror fetches into:
-# git is stopped once the repository is larger on disk. 0 means no limit. The
-# default is 5 GiB.
+# git is stopped once the repository is larger on disk. 0 means no limit. A
+# value over 1 PiB is refused at startup. The default is 5 GiB.
 max_push_size: 5368709120
 
 # Check every object of a push (git's receive.fsckObjects) and refuse a push
