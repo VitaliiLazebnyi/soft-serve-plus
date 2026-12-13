@@ -457,6 +457,14 @@ func pragmaName(s string) string {
 	return s
 }
 
+// errPostgresDSN is what a data source that lib/pq cannot parse is reported
+// as. The parser's own error quotes the data source (a URL that does not
+// parse, as url.Error does) or a piece of it (the word after a space inside
+// an unquoted password), and the error ends up on stderr and in the journal,
+// so it is dropped whole: the password would be in it. Which part of the
+// data source is at fault is for the operator to find in their config.
+var errPostgresDSN = errors.New("the postgres data source could not be parsed (its text is left out of this message so a password in it is not logged); check the URL or key=value syntax and quote or percent-encode special characters in the password")
+
 // postgresUTCConfig parses dsn into a lib/pq configuration whose sessions
 // use UTC as their TimeZone, whatever the DSN or the server's default
 // says. The tables store times in TIMESTAMP (without time zone) columns,
@@ -467,7 +475,7 @@ func pragmaName(s string) string {
 func postgresUTCConfig(dsn string) (pq.Config, error) {
 	cfg, err := pq.NewConfig(dsn)
 	if err != nil {
-		return cfg, err
+		return cfg, errPostgresDSN
 	}
 	rt := make(map[string]string, len(cfg.Runtime)+1)
 	for k, v := range cfg.Runtime {

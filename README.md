@@ -794,6 +794,10 @@ soft serve
 
 You can specify a database connection password in the _data source_ url. For example, `postgres://myuser:dbpass@localhost:5432/my_soft_serve_db`.
 
+A data source that cannot be parsed is reported without its text, so a
+password in it never reaches the log. Percent-encode special characters in a
+URL password, and quote a key=value password that has spaces.
+
 Soft Serve Plus always sets the session `TimeZone` to UTC, overriding any
 `timezone` in the data source and the server's default, because it stores
 times in UTC.
