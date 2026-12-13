@@ -362,10 +362,10 @@ func (d *Backend) removeRepoDir(rp string) error {
 // written to: rp is renamed to a hidden sibling first, so a failed removal
 // does not leave the repository's name occupied. A directory that cannot be
 // renamed is removed in place. The leftover of a failed removal is
-// reported, with its path, to be cleaned up by hand; it does not end in
-// ".git", so it is not reported as an orphan repository.
+// reported, with its path; it does not end in ".git", so it is not reported
+// as an orphan repository, and SweepDeletedRepoDirs removes it later.
 func (d *Backend) removeRepoDirAside(rp string, repoID int64) error {
-	aside := filepath.Join(filepath.Dir(rp), fmt.Sprintf(".deleted-%d-%d", repoID, time.Now().UnixNano()))
+	aside := filepath.Join(filepath.Dir(rp), fmt.Sprintf("%s%d-%d", proto.DeletedRepoDirPrefix, repoID, time.Now().UnixNano()))
 	if err := os.Rename(rp, aside); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			d.removeEmptyRepoParents(rp)
