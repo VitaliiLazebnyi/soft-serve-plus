@@ -1338,6 +1338,12 @@ func (d *Backend) Repositories(ctx context.Context) ([]proto.Repository, error) 
 // Repository returns a repository by name.
 func (d *Backend) Repository(ctx context.Context, name string) (proto.Repository, error) {
 	name = proto.SanitizeRepo(name)
+	// A name with a backslash is no repository's, and it must not reach the
+	// filesystem: on Windows filepath.Join would resolve its ".." segments
+	// before the stat below. See repoPathExists.
+	if strings.Contains(name, `\`) {
+		return nil, proto.ErrRepoNotFound
+	}
 	rp := d.repoPath(name)
 	if !d.repoDirFound(rp) {
 		return nil, proto.ErrRepoNotFound
