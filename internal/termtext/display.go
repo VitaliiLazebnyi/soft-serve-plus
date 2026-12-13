@@ -37,4 +37,19 @@ func Text(s string) string {
 	}, s)
 }
 
+// Line returns a single-line repository field, such as a description or a
+// project name, ready to show after a label. Text is applied, and each line
+// break it keeps (a newline, or a Unicode line or paragraph separator) becomes
+// a space: a field that broke onto a new line would read as another "Key:
+// value" line of the output.
+func Line(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\n', '\v', '\f', '\u0085', '\u2028', '\u2029':
+			return ' '
+		}
+		return r
+	}, Text(s))
+}
+
 func isBidiControl(r rune) bool { return unicode.Is(unicode.Bidi_Control, r) }

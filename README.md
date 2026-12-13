@@ -1331,6 +1331,7 @@ by `repo create` or `repo import` without `--private` (`-p`). An admin can set
 unless created with `--private=false`; see
 [Server Configuration](#server-configuration). The TUI marks every repository
 as private (🔒) or public (🌐), and `repo info` and `repo private` print it.
+`repo info` prints the description and project name on one line each: line breaks in them are shown as spaces, so a description cannot print a field of its own.
 
 Over HTTP, git creates the repository with one request and pushes with the
 next, so a push that fails or never arrives would leave an empty repository
