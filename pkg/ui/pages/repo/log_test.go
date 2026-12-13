@@ -704,3 +704,39 @@ func TestWrapTextMeasuresLikeLipgloss(t *testing.T) {
 		t.Errorf("width 0: got %q, want input unchanged", got)
 	}
 }
+
+// While a page of commits loads, no commit is open: the path is empty, so
+// back leaves the repository instead of waiting for the load.
+func TestLogPathEmptyWhileLoadingPage(t *testing.T) {
+	t.Parallel()
+	l := newTestLog(t, filepath.Join(t.TempDir(), "repo"))
+
+	resizeLog(l, 100, 30)
+	if l.activeView != logViewLoading {
+		t.Fatalf("view = %v; want loading", l.activeView)
+	}
+	if p := l.Path(); p != "" {
+		t.Fatalf("Path while a page loads = %q; want empty", p)
+	}
+}
+
+// Back while a commit loads cancels the load and shows the list again.
+func TestLogBackCancelsDiffLoad(t *testing.T) {
+	t.Parallel()
+	l := newTestLog(t, filepath.Join(t.TempDir(), "repo"))
+
+	l.Update(selector.SelectMsg{IdentifiableItem: l.selector.SelectedItem()})
+	cmd := l.loadDiffCmd()
+	if l.activeView != logViewLoading || l.Path() == "" {
+		t.Fatalf("view = %v, path = %q; want a loading commit", l.activeView, l.Path())
+	}
+	l.Update(GoBackMsg{})
+	if l.activeView != logViewCommits || l.selectedCommit != nil {
+		t.Fatalf("after back: view = %v, selected = %v; want the list", l.activeView, l.selectedCommit)
+	}
+	// The result of the cancelled load must not open the commit.
+	updateRendered(l, cmd())
+	if l.activeView != logViewCommits {
+		t.Fatalf("after the cancelled load finished, view = %v; want commits", l.activeView)
+	}
+}
