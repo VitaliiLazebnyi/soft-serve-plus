@@ -134,15 +134,14 @@ func TestValidateNewUsername(t *testing.T) {
 	for _, name := range []string{
 		"admin",
 		"user-1",
-		"андрей",     // Cyrillic only
-		"ελένη",      // Greek only
-		"山田太郎",       // Han
-		"やまだ-taro",   // Hiragana and Latin
-		"김철수",        // Hangul
-		"mañana",     // Latin with a diacritic
-		"testuser1",  // digits are of no script
-		"adm\u0131n", // dotless i, Latin Extended-A
-		"vi\u1ec7t",  // precomposed Vietnamese, Latin Extended Additional
+		"андрей",    // Cyrillic only
+		"ελένη",     // Greek only
+		"山田太郎",      // Han
+		"やまだ-taro",  // Hiragana and Latin
+		"김철수",       // Hangul
+		"mañana",    // Latin with a diacritic
+		"testuser1", // digits are of no script
+		"vi\u1ec7t", // precomposed Vietnamese, Latin Extended Additional
 	} {
 		if err := ValidateNewUsername(name); err != nil {
 			t.Errorf("ValidateNewUsername(%q) = %v, want nil", name, err)
@@ -160,6 +159,21 @@ func TestValidateNewUsername(t *testing.T) {
 		"\uff41dmin",   // fullwidth a, not NFKC
 		"\u00aadmin",   // feminine ordinal indicator, NFKC folds it to a
 		"\u1d00dmin",   // small capital A, phonetic extensions
+		"adm\u0131n",   // dotless i
+		"\u0237ohn",    // dotless j
+		"\u0138ate",    // kra, reads as k
+		"a\u01c0b",     // dental click, reads as |
+		"a\u01c3b",     // alveolar click, reads as !
+		"ad\u3164min",  // Hangul filler
+		"ad\u115fmin",  // Hangul choseong filler
+		"ad\u1160min",  // Hangul jungseong filler
+		"ad\uffa0min",  // halfwidth Hangul filler
+		"ad\u200bmin",  // zero-width space
+		"ad\u200dmin",  // zero-width joiner
+		"ad\ufe0fmin",  // variation selector
+		"ad\u034fmin",  // combining grapheme joiner
+		"user\u09ea",   // Bengali four, reads as 8
+		"user\u0660",   // Arabic-Indic zero
 	} {
 		if err := ValidateNewUsername(name); err == nil {
 			t.Errorf("ValidateNewUsername(%q) = nil, want an error", name)
@@ -168,7 +182,7 @@ func TestValidateNewUsername(t *testing.T) {
 	// Existing accounts are still looked up: mixed scripts, a first byte
 	// that older versions took for a Latin-1 letter (0xD9), and a first
 	// letter whose first byte is not one (Hebrew, 0xD7).
-	for _, name := range []string{"\u0430dmin", "\u0663abc", "\u05d0\u05d1\u05d2"} {
+	for _, name := range []string{"\u0430dmin", "\u0663abc", "\u05d0\u05d1\u05d2", "adm\u0131n", "ad\u3164min", "user\u09ea"} {
 		if err := ValidateUsername(name); err != nil {
 			t.Errorf("ValidateUsername(%q) = %v, want nil", name, err)
 		}
