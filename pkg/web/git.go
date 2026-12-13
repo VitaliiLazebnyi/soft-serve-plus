@@ -508,7 +508,8 @@ func authorize(need routeAccess, readable bool, level access.Level, anonymous, b
 // requireCaller rejects anonymous requests, those whose user is nil, when
 // keyless access is disabled. When the setting cannot be read, the request
 // is answered as unavailable (see lookupUnavailable) rather than asked for
-// credentials. logger is the request's logger.
+// credentials. An LFS request is refused with the LFS JSON error, as its
+// other refusals are. logger is the request's logger.
 func (s *server) requireCaller(w http.ResponseWriter, r *http.Request, logger *log.Logger, user proto.User, lfsJSON bool) bool {
 	if user != nil {
 		return true
@@ -521,7 +522,11 @@ func (s *server) requireCaller(w http.ResponseWriter, r *http.Request, logger *l
 	}
 	if !allow {
 		askCredentials(w, r)
-		renderUnauthorized(w, r)
+		if lfsJSON {
+			renderJSON(w, logger, http.StatusUnauthorized, lfs.ErrorResponse{Message: "credentials needed"})
+		} else {
+			renderUnauthorized(w, r)
+		}
 		return false
 	}
 	return true
