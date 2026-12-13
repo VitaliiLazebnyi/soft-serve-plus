@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,5 +92,59 @@ func TestBlameFileStopsOnCancel(t *testing.T) {
 	cancel()
 	if b, err := repo.BlameFile(head.ID(), "f.txt"); err == nil {
 		t.Fatalf("BlameFile with a cancelled context returned %v; want an error", b)
+	}
+}
+
+// commitFile writes content to name in the repository and commits it.
+func commitFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", name},
+		{"-c", "user.email=test", "-c", "user.name=Test", "commit", "-q", "-m", "add " + name},
+	} {
+		cmd := exec.CommandContext(context.Background(), "git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s failed: %v\n%s", args[0], err, out)
+		}
+	}
+}
+
+// TestBlameFileLineCap checks that a file of more than BlameMaxLines lines is
+// refused, one of exactly BlameMaxLines is blamed in full, and an empty file
+// still has an empty blame.
+func TestBlameFileLineCap(t *testing.T) {
+	repo, _ := setupBlameRepo(t)
+	commitFile(t, repo.Path, "max.txt", strings.Repeat("\n", BlameMaxLines))
+	commitFile(t, repo.Path, "over.txt", strings.Repeat("\n", BlameMaxLines+1))
+	commitFile(t, repo.Path, "empty.txt", "")
+	repo, err := Open(t.Context(), repo.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.HEAD()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := repo.BlameFile(head.ID(), "max.txt")
+	if err != nil {
+		t.Fatalf("BlameFile(max.txt): %v", err)
+	}
+	if b.Line(BlameMaxLines) == nil || b.Line(BlameMaxLines+1) != nil {
+		t.Fatalf("max.txt blame does not have exactly %d lines", BlameMaxLines)
+	}
+	if _, err := repo.BlameFile(head.ID(), "over.txt"); !errors.Is(err, ErrBlameTooLarge) {
+		t.Fatalf("BlameFile(over.txt) = %v; want ErrBlameTooLarge", err)
+	}
+	b, err = repo.BlameFile(head.ID(), "empty.txt")
+	if err != nil {
+		t.Fatalf("BlameFile(empty.txt): %v", err)
+	}
+	if b.Line(1) != nil {
+		t.Fatal("empty.txt has a blame line")
 	}
 }
