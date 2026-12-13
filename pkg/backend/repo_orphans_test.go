@@ -269,7 +269,7 @@ func TestSweepDeletedRepoDirsKeepsRepositoryGroup(t *testing.T) {
 	if _, err := be.CreateRepository(ctx, "r", defaultAdmin(t, be), proto.RepositoryOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := be.db.ExecContext(ctx, "UPDATE repos SET name = ? WHERE name = ?", name, "r"); err != nil {
+	if _, err := be.db.ExecContext(ctx, be.db.Rebind("UPDATE repos SET name = ? WHERE name = ?"), name, "r"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(be.repoPath(name), 0o755); err != nil {
