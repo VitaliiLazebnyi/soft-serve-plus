@@ -38,7 +38,7 @@ const remoteGitOutputLimit = 4 << 10
 // printed, the start and the end, with the user info and query of every URL
 // in it, and in the command, removed.
 //
-// Once ctx is done git is asked to stop (see terminateOnCancel): on Unix it
+// Once ctx is done git is asked to stop (see processTree): on Unix it
 // and the helpers it started get SIGTERM, on which git removes the ref and
 // packed-refs locks it holds and exits. A killed git would leave them, and
 // every later fetch into the repository would fail on "File exists" until
@@ -246,7 +246,7 @@ func runRemoteGit(ctx context.Context, dir string, env []string, stdout io.Write
 
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	// git runs in a process group of its own (see terminateOnCancel), in
+	// git runs in a process group of its own (see processTree), in
 	// the background of any terminal, where a credential prompt would
 	// stop it with SIGTTIN rather than fail.
 	cmd.Env = append(append(os.Environ(), env...), "GIT_TERMINAL_PROMPT=0")
@@ -271,10 +271,19 @@ func runRemoteGit(ctx context.Context, dir string, env []string, stdout io.Write
 		cmd.Stdout = stdout
 	}
 	cmd.Stderr = w
-	terminateOnCancel(cmd)
+	tree := newProcessTree(cmd)
+	defer tree.close()
 	cmd.WaitDelay = RemoteGitWaitDelay
 
-	if err := cmd.Run(); err != nil {
+	err = cmd.Start()
+	if err == nil {
+		if err = tree.started(); err != nil {
+			cmd.Wait() //nolint:errcheck
+		} else {
+			err = cmd.Wait()
+		}
+	}
+	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = fmt.Errorf("%w: %w", ctxErr, err)
 		}
