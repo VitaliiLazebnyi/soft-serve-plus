@@ -2600,11 +2600,17 @@ func TestDeliverRetriesBrokenBodyAfter5xx(t *testing.T) {
 
 // A certificate that does not verify, an invalid URL and a refused
 // destination are permanent: one attempt each.
+//
+// The HostnameError carries a certificate, as one from crypto/tls always
+// does: its Error method reads the certificate, and with none it dereferences
+// nil. fmt recovers from that, but on Windows the fault is dispatched on the
+// goroutine's own stack, and with that stack nearly full the runtime stops
+// the test binary ("exception dispatched below goroutine stack bottom").
 func TestDeliverDoesNotRetryPermanentErrors(t *testing.T) {
 	t.Parallel()
 	for name, err := range map[string]error{
 		"unknown authority": x509.UnknownAuthorityError{},
-		"hostname":          x509.HostnameError{Host: "hook.example"},
+		"hostname":          x509.HostnameError{Certificate: &x509.Certificate{}, Host: "hook.example"},
 		"private ip":        ssrf.ErrPrivateIP,
 		"invalid scheme":    ssrf.ErrInvalidScheme,
 	} {
