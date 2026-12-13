@@ -9,13 +9,15 @@ import (
 	"syscall"
 )
 
-// terminateOnCancel starts cmd in a process group of its own and makes
+// processTree starts cmd in a process group of its own and makes
 // cancelling its context send the whole group SIGTERM rather than SIGKILL to
 // git alone: git handles SIGTERM by removing its lock files and exiting, and
 // the transport helpers it started (ssh, git-remote-https) go with it rather
 // than hold its output open. cmd.WaitDelay kills git if it has not exited by
 // then.
-func terminateOnCancel(cmd *exec.Cmd) {
+type processTree struct{}
+
+func newProcessTree(cmd *exec.Cmd) *processTree {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		// Through os.Process first: once git has been waited for, its pid
@@ -33,4 +35,11 @@ func terminateOnCancel(cmd *exec.Cmd) {
 		}
 		return err
 	}
+	return &processTree{}
 }
+
+// started is called once cmd has started.
+func (*processTree) started() error { return nil }
+
+// close is called once cmd has been waited for.
+func (*processTree) close() {}
