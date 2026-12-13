@@ -120,6 +120,14 @@ func newSlowSource(t *testing.T, size int) string {
 	return src
 }
 
+// realGitStallTimeout is the stall timeout of the tests that fetch with a
+// real git. Nothing is printed or written until the pack starts to arrive,
+// which takes git fetch, upload-pack, pack-objects and index-pack starting
+// one after another: on a loaded Windows runner that has taken over a
+// second, and the fetch was stopped for silence before the rate could stop
+// it.
+const realGitStallTimeout = 3 * time.Second
+
 // The stall watcher is driven by a real git here, not by a fake that writes
 // files: a remote that sends a few bytes a second leaves the pack growing at
 // every sample, so only the rate stops it, long before the sync's timeout.
@@ -130,7 +138,7 @@ func TestFetchMirrorRealGitTrickle(t *testing.T) {
 	t.Parallel()
 	_, cfg, be := newMirrorJobContext(t)
 	m := newTestMirrorPull(t, cfg, be, io.Discard)
-	m.stallTimeout = time.Second
+	m.stallTimeout = realGitStallTimeout
 
 	src := newSlowSource(t, 1<<20)
 	url, stopRemote := slowGitRemote(t, src, 8, 20*time.Millisecond)
@@ -161,7 +169,7 @@ func TestFetchMirrorRealGitSlow(t *testing.T) {
 	t.Parallel()
 	_, cfg, be := newMirrorJobContext(t)
 	m := newTestMirrorPull(t, cfg, be, io.Discard)
-	m.stallTimeout = time.Second
+	m.stallTimeout = realGitStallTimeout
 
 	src := newSlowSource(t, 150<<10)
 	// About 50 KB a second: slow, but far above the minimum rate.
