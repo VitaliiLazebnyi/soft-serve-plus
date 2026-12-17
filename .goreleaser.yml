@@ -223,7 +223,7 @@ dockers_v2:
       org.opencontainers.image.licenses: MIT
 
 git:
-  tag_sort: semver
+  tag_sort: -version:refname
 
 release:
   prerelease: auto
